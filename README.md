@@ -17,22 +17,24 @@ and the clinic database.
    pnpm install
    ```
 
-2. Set these public Supabase project values in `.env.local`:
+2. Set the public Supabase project values and server-side Gemini key in `.env.local`:
 
    ```dotenv
    NEXT_PUBLIC_SUPABASE_URL=
    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
-   OPENAI_API_KEY=
-   # Optional; defaults to gpt-4.1-mini
-   OPENAI_MODEL=
+   GEMINI_API_KEY=
+   # Optional; defaults to gemini-3.5-flash-lite
+   GEMINI_MODEL=
    ```
 
 3. Apply [`supabase/schema.sql`](./supabase/schema.sql) to the Supabase project. Reapply it
    after schema updates; it also enables the clinic tables for authenticated real-time updates.
-4. Configure `OPENAI_API_KEY` as a server-side secret in `.env.local` and in the production
-   hosting environment. Never use a `NEXT_PUBLIC_` prefix for this key. The AI assistant sends
-   only the opted-in chat history (not clinic profile identifiers) to OpenAI, does not save that
-   chat to the clinic database, and provides general information rather than diagnosis or treatment.
+4. Configure `GEMINI_API_KEY` as a server-side secret in `.env.local` and in the production
+   hosting environment. Never use a `NEXT_PUBLIC_` prefix for this key. The assistant sends
+   opted-in recent chat history (not clinic profile identifiers) to Google Gemini and does not
+   save the chat to the clinic database. Gemini's free tier may use prompts and responses to
+   improve Google's products; the UI informs patients before they opt in. The assistant provides
+   general information, not diagnosis or treatment.
 5. Start the development server:
 
    ```sh

@@ -891,7 +891,7 @@ export default function ClinicApp() {
                     </span>
                     <div>
                       <h3>CampusCare dental assistant</h3>
-                      <span>AI-powered general information · OpenAI</span>
+                      <span>AI-powered general information · Google Gemini</span>
                     </div>
                   </div>
                   <div className="chat-safety">
@@ -950,10 +950,18 @@ export default function ClinicApp() {
                       }}
                     />
                     <span>
-                      I agree to send my chat messages to OpenAI, where they will be processed under
-                      its privacy and data retention terms, to generate replies. I will not include
-                      my name, student ID, or other identifying details. The clinic does not save
-                      this chat to my health record.
+                      I agree to send my recent chat history (my messages and AI replies, which may
+                      contain health information) to Google Gemini’s free tier. Google may use
+                      free-tier prompts and responses to improve its products. I will not include
+                      names, student IDs, or other identifying details. The clinic does not save
+                      this chat to my health record.{' '}
+                      <a
+                        href="https://ai.google.dev/gemini-api/docs/pricing"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Review Google’s data terms.
+                      </a>
                     </span>
                   </label>
                   {assistantError && (
