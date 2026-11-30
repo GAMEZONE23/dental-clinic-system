@@ -45,6 +45,19 @@ and the clinic database.
    pnpm dev
    ```
 
+## Confirmation email branding
+
+Supabase Auth controls confirmation email delivery and templates. To send from the clinic address,
+configure custom SMTP in the Supabase project's Authentication settings with an authorized Google
+Workspace sender. Use the sender name `University of Antique Hamtic-Campus Dental Clinic` and
+sender address `dentalclinic@antiquespride.edu.ph`. Google Workspace may require its administrator
+to enable SMTP relay; enter SMTP credentials directly in Supabase and never commit or share them.
+Authenticate the sending domain with the DNS records provided by the mail administrator.
+
+Then open Authentication > Email Templates > Confirm signup and paste
+[`supabase/email-templates/confirmation.html`](./supabase/email-templates/confirmation.html).
+The template loads the clinic logo from the production site.
+
 ## Production
 
 Build and run the production Next.js server:
