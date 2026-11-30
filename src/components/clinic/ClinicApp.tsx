@@ -129,10 +129,13 @@ export default function ClinicApp() {
   const [messages, setMessages] = useState<{ from: string; text: string }[]>([
     {
       from: 'bot',
-      text: 'Hello! I’m your guided clinic assistant. I can help collect your dental concerns for the care team. What’s bringing you in today?',
+      text: 'Hello! I can share general dental information and help you prepare questions for your care team. What would you like to know?',
     },
   ])
   const [draft, setDraft] = useState('')
+  const [assistantBusy, setAssistantBusy] = useState(false)
+  const [assistantConsent, setAssistantConsent] = useState(false)
+  const [assistantError, setAssistantError] = useState('')
   const [step, setStep] = useState(0)
   const [concern, setConcern] = useState('')
   const [pain, setPain] = useState(0)
@@ -221,7 +224,14 @@ export default function ClinicApp() {
       setData(null)
       setAuth('signin')
       setPage('overview')
-      setMessages([{ from: 'bot', text: 'Hello! Tell me about your dental concern.' }])
+      setMessages([
+        {
+          from: 'bot',
+          text: 'Hello! I can share general dental information and help you prepare questions for your care team. What would you like to know?',
+        },
+      ])
+      setAssistantConsent(false)
+      setAssistantError('')
       setStep(0)
       setConcern('')
       setSymptoms('')
@@ -386,47 +396,70 @@ export default function ClinicApp() {
       </div>
     </div>
   )
-  const send = () => {
+  const send = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
     const text = draft.trim()
-    if (!text) return
-    setDraft('')
-    const next = step + 1
+    if (!text || assistantBusy) return
     const flag =
-      /\b(difficulty|trouble|cannot|can’t|unable to)\s+(breath|breathe|breathing|swallow|swallowing)\b|uncontrolled bleeding|rapidly worsening swelling/i.test(
+      /\b(?:difficulty|trouble|unable to|cannot|can't|can’t)\s+(?:breath(?:e|ing)?|swallow(?:ing)?)\b|uncontrolled bleeding|rapidly worsening (?:facial|face|neck) swelling/i.test(
         text,
       )
-    let reply = ''
-    if (step === 0) {
-      setConcern(text)
-      reply = 'How would you rate your pain from 0 (none) to 10 (severe)?'
-    } else if (step === 1) {
-      const n = Number(text)
-      if (!Number.isInteger(n) || n < 0 || n > 10) {
-        setMessages((m) => [
-          ...m,
-          { from: 'user', text },
-          {
-            from: 'bot',
-            text: 'Please enter a number from 0 to 10, or contact reception if you’re unsure.',
-          },
-        ])
-        return
-      }
-      setPain(n)
-      reply =
-        'Describe any swelling, bleeding, fever, or recent injury. Include when symptoms began and whether they are worsening. If none, say “none”.'
-    } else {
-      setSymptoms(text)
-      reply =
-        'Thank you. Review your concern and pain level, then save your intake for the clinic team. This is not a diagnosis or a confirmed clinical priority.'
-    }
     if (flag) {
+      setDraft('')
       setSafety(true)
-      reply =
-        'Do not wait for this chat or a clinic appointment. These symptoms may need immediate emergency medical attention. This intake is not monitored for emergencies.'
+      setMessages((current) => [
+        ...current,
+        { from: 'user', text },
+        {
+          from: 'bot',
+          text: 'Those symptoms may need urgent in-person care. Do not wait for this chat or an appointment. Call your local emergency service or seek emergency medical care now.',
+        },
+      ])
+      return
     }
-    setStep(next)
-    setMessages((m) => [...m, { from: 'user', text }, { from: 'bot', text: reply }])
+    if (!assistantConsent) {
+      setAssistantError('Please review and accept the AI chat data notice before sending.')
+      return
+    }
+
+    setAssistantBusy(true)
+    setAssistantError('')
+    try {
+      const history = [...messages, { from: 'user', text }].slice(-8).map((message) => ({
+        role: message.from === 'user' ? 'user' : 'assistant',
+        content: message.text,
+      }))
+      const response = await fetch('/clinic-assistant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages: history }),
+      })
+      const result = await response.json()
+      if (!response.ok || typeof result.reply !== 'string')
+        throw new Error(result.error || 'The AI assistant could not respond. Please retry.')
+
+      setDraft('')
+      setMessages((current) => [
+        ...current,
+        { from: 'user', text },
+        { from: 'bot', text: result.reply },
+      ])
+      if (step === 0) setConcern(text)
+      if (step === 1) {
+        const value = Number(text)
+        if (Number.isInteger(value) && value >= 0 && value <= 10) setPain(value)
+      }
+      if (step === 2) setSymptoms(text)
+      setStep((current) => Math.min(current + 1, 3))
+    } catch (error) {
+      setAssistantError(
+        error instanceof Error
+          ? error.message
+          : 'The AI assistant could not respond. Please retry.',
+      )
+    } finally {
+      setAssistantBusy(false)
+    }
   }
   return (
     <div className="app-shell">
@@ -846,9 +879,9 @@ export default function ClinicApp() {
           {page === 'assistant' && (
             <>
               {heading(
-                'A FRIENDLY PLACE TO START',
+                'AI DENTAL INFORMATION',
                 'Let’s talk about your smile.',
-                'Guided symptom collection for professional review—not an AI diagnosis.',
+                'General information to help you prepare for a conversation with your dental care team.',
               )}
               <div className="chat-layout">
                 <section className="panel chat-panel">
@@ -857,13 +890,13 @@ export default function ClinicApp() {
                       <Sparkles size={23} />
                     </span>
                     <div>
-                      <h3>Campuscare intake assistant</h3>
-                      <span>Guided dental intake</span>
+                      <h3>CampusCare dental assistant</h3>
+                      <span>AI-powered general information · OpenAI</span>
                     </div>
                   </div>
                   <div className="chat-safety">
                     <ShieldCheck size={15} />
-                    Not monitored for emergencies. Clinic staff confirm your care priority.
+                    Not a diagnosis or a substitute for a dentist. Not monitored for emergencies.
                   </div>
                   <div className="chat-messages" aria-live="polite">
                     {messages.map((m, i) => (
@@ -886,29 +919,51 @@ export default function ClinicApp() {
                       </div>
                     )}
                   </div>
-                  <form
-                    className="chat-compose"
-                    onSubmit={(e) => {
-                      e.preventDefault()
-                      send()
-                    }}
-                  >
+                  <form className="chat-compose" onSubmit={send}>
                     <input
                       aria-label="Your response"
                       value={draft}
                       onChange={(e) => setDraft(e.target.value)}
-                      placeholder="Tell us how you’re feeling…"
+                      placeholder="Ask a general dental question…"
+                      maxLength={2000}
+                      disabled={assistantBusy || safety}
                     />
                     <button
                       className="primary icon-button"
                       aria-label="Send response"
-                      disabled={!draft.trim() || step >= 3 || safety}
+                      disabled={!draft.trim() || assistantBusy || safety}
                     >
-                      <Send size={18} />
+                      {assistantBusy ? (
+                        <RefreshCw size={18} className="animate-spin" />
+                      ) : (
+                        <Send size={18} />
+                      )}
                     </button>
                   </form>
+                  <label className="chat-consent">
+                    <input
+                      type="checkbox"
+                      checked={assistantConsent}
+                      onChange={(event) => {
+                        setAssistantConsent(event.target.checked)
+                        setAssistantError('')
+                      }}
+                    />
+                    <span>
+                      I agree to send my chat messages to OpenAI, where they will be processed under
+                      its privacy and data retention terms, to generate replies. I will not include
+                      my name, student ID, or other identifying details. The clinic does not save
+                      this chat to my health record.
+                    </span>
+                  </label>
+                  {assistantError && (
+                    <p className="chat-error" role="alert">
+                      {assistantError}
+                    </p>
+                  )}
                   <p className="chat-footer">
-                    Your intake is saved only when you select Save intake.
+                    AI responses can be inaccurate. A licensed dentist must assess symptoms and make
+                    treatment decisions. Your intake is saved only when you select Save intake.
                   </p>
                 </section>
                 <aside>
