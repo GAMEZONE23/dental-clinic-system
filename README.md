@@ -36,8 +36,9 @@ and the clinic database.
    also consent to let authenticated clinic staff view the transcript; consented chats are saved
    in Supabase for up to 90 days and then deleted automatically. Gemini's free tier may use
    prompts and responses to improve Google's products; the UI discloses this before opt-in. The
-   assistant provides general information, not diagnosis or treatment. Appointment requests still
-   require clinic staff confirmation.
+   assistant provides general information, not diagnosis or treatment. Patients can submit
+   appointment requests from the assistant or appointments page, but clinic staff must confirm
+   them.
 5. Start the development server:
 
    ```sh

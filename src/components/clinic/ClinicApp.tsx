@@ -150,6 +150,9 @@ export default function ClinicApp() {
   const [assistantBusy, setAssistantBusy] = useState(false)
   const [assistantConsent, setAssistantConsent] = useState(false)
   const [assistantError, setAssistantError] = useState('')
+  const [assistantBookingOpen, setAssistantBookingOpen] = useState(false)
+  const [assistantBookingService, setAssistantBookingService] = useState('')
+  const [assistantBookingSlot, setAssistantBookingSlot] = useState('')
   const [assistantChats, setAssistantChats] = useState<AssistantChat[]>([])
   const [assistantChatsLoading, setAssistantChatsLoading] = useState(false)
   const [assistantChatsError, setAssistantChatsError] = useState('')
@@ -533,6 +536,34 @@ export default function ClinicApp() {
       )
     } finally {
       setAssistantBusy(false)
+    }
+  }
+  const assistantBookingSlots =
+    data?.slots.filter(
+      (slot) =>
+        assistantBookingService &&
+        (typeof slot.service === 'object' ? slot.service.id : slot.service) ===
+          assistantBookingService,
+    ) ?? []
+  const submitAssistantAppointmentRequest = async () => {
+    if (!assistantBookingSlot) return
+    const result = await mutate({
+      action: 'book',
+      slot: assistantBookingSlot,
+      intake: data?.intakes[0]?.id,
+    })
+    if (result) {
+      setAssistantBookingService('')
+      setAssistantBookingSlot('')
+      setAssistantBookingOpen(false)
+      setMessages((current) => [
+        ...current,
+        {
+          from: 'bot',
+          text: 'Your appointment request was sent to the clinic. It is not confirmed until staff review it. Check My appointments for updates.',
+        },
+      ])
+      notify('Request submitted. Clinic staff must confirm your visit.')
     }
   }
   return (
@@ -1050,14 +1081,82 @@ export default function ClinicApp() {
                     already saved transcripts remain until their 90-day deletion date.
                   </p>
                   {!isStaff && (
-                    <button
-                      type="button"
-                      className="secondary full mt-4"
-                      onClick={() => go('appointments')}
-                    >
-                      Request an appointment
-                      <ArrowRight size={16} />
-                    </button>
+                    <div className="mt-4">
+                      <button
+                        type="button"
+                        className="secondary full"
+                        aria-expanded={assistantBookingOpen}
+                        onClick={() => setAssistantBookingOpen((open) => !open)}
+                      >
+                        <CalendarDays size={16} />
+                        Request an appointment here
+                        <ArrowRight size={16} />
+                      </button>
+                      {assistantBookingOpen && (
+                        <section className="panel mt-4">
+                          <SectionTitle title="Appointment request" />
+                          <p className="subtle small-text">
+                            Choose a published service and time, then submit your request. The
+                            clinic will review it; this does not confirm an appointment.
+                          </p>
+                          <label className="field">
+                            Service
+                            <select
+                              value={assistantBookingService}
+                              onChange={(event) => {
+                                setAssistantBookingService(event.target.value)
+                                setAssistantBookingSlot('')
+                              }}
+                            >
+                              <option value="">Select a dental service</option>
+                              {data?.services.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.name} · {item.duration} min
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                          <h3 className="field-label">Available clinic times</h3>
+                          {assistantBookingSlots.length ? (
+                            <div className="grid gap-3">
+                              {assistantBookingSlots.map((slot) => (
+                                <button
+                                  type="button"
+                                  className={`rounded-lg border p-4 text-left text-xs ${assistantBookingSlot === slot.id ? 'border-[#8da477] bg-[#eef3e4]' : 'border-[#e5ebdf]'}`}
+                                  key={slot.id}
+                                  aria-pressed={assistantBookingSlot === slot.id}
+                                  onClick={() => setAssistantBookingSlot(slot.id)}
+                                >
+                                  <strong>
+                                    {typeof slot.service === 'object'
+                                      ? slot.service.name
+                                      : 'Dental appointment'}
+                                  </strong>
+                                  <span className="mt-2 block text-[#91a17f]">
+                                    {fmt(slot.startsAt, true)} · Philippine time
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="subtle small-text">
+                              {!assistantBookingService
+                                ? 'Choose a service to see available times.'
+                                : 'No available times for this service. Please contact clinic reception.'}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            className="primary full mt-6"
+                            disabled={!assistantBookingSlot || busy}
+                            onClick={() => void submitAssistantAppointmentRequest()}
+                          >
+                            Submit request for staff confirmation
+                            <ArrowRight size={16} />
+                          </button>
+                        </section>
+                      )}
+                    </div>
                   )}
                 </section>
                 <aside>
