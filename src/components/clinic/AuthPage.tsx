@@ -82,7 +82,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
       setConfirm('')
       if (result.confirmationRequired) {
         setNotice(
-          'If an account was created, check your email to confirm it. Email confirmation is required before sign-in.',
+          `If an account was created, check ${email} (including spam or junk) for its confirmation email. Confirm your email before signing in.`,
         )
         onNavigate('signin')
         return
@@ -415,6 +415,12 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
             {notice && (
               <p className="auth-notice" role="status">
                 {notice}
+              </p>
+            )}
+            {signup && (
+              <p className="auth-notice" role="note">
+                After creating your account, check your inbox and spam or junk folder for the
+                confirmation email. You must confirm your email before signing in.
               </p>
             )}
             <button className="auth-submit" type="submit" disabled={busy}>
