@@ -28,13 +28,16 @@ and the clinic database.
    ```
 
 3. Apply [`supabase/schema.sql`](./supabase/schema.sql) to the Supabase project. Reapply it
-   after schema updates; it also enables the clinic tables for authenticated real-time updates.
+   after schema updates; it enables authenticated real-time updates and schedules automatic
+   deletion of consented assistant transcripts after 90 days using Supabase Cron (`pg_cron`).
 4. Configure `GEMINI_API_KEY` as a server-side secret in `.env.local` and in the production
    hosting environment. Never use a `NEXT_PUBLIC_` prefix for this key. The assistant sends
-   opted-in recent chat history (not clinic profile identifiers) to Google Gemini and does not
-   save the chat to the clinic database. Gemini's free tier may use prompts and responses to
-   improve Google's products; the UI informs patients before they opt in. The assistant provides
-   general information, not diagnosis or treatment.
+   opted-in recent chat history (not clinic profile identifiers) to Google Gemini. Patients can
+   also consent to let authenticated clinic staff view the transcript; consented chats are saved
+   in Supabase for up to 90 days and then deleted automatically. Gemini's free tier may use
+   prompts and responses to improve Google's products; the UI discloses this before opt-in. The
+   assistant provides general information, not diagnosis or treatment. Appointment requests still
+   require clinic staff confirmation.
 5. Start the development server:
 
    ```sh

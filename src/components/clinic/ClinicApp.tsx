@@ -60,6 +60,19 @@ type RecordItem = {
   instructions?: string
   visitedAt: string
 }
+type AssistantChat = {
+  id: string
+  patientName: string
+  createdAt: string
+  lastMessageAt: string
+  expiresAt: string
+  messages: {
+    id: string
+    role: 'user' | 'assistant'
+    content: string
+    createdAt: string
+  }[]
+}
 type ClinicData = {
   user: Person | null
   services: Service[]
@@ -132,10 +145,14 @@ export default function ClinicApp() {
       text: 'Hello! I can share general dental information and help you prepare questions for your care team. What would you like to know?',
     },
   ])
+  const [assistantConversationId, setAssistantConversationId] = useState('')
   const [draft, setDraft] = useState('')
   const [assistantBusy, setAssistantBusy] = useState(false)
   const [assistantConsent, setAssistantConsent] = useState(false)
   const [assistantError, setAssistantError] = useState('')
+  const [assistantChats, setAssistantChats] = useState<AssistantChat[]>([])
+  const [assistantChatsLoading, setAssistantChatsLoading] = useState(false)
+  const [assistantChatsError, setAssistantChatsError] = useState('')
   const [step, setStep] = useState(0)
   const [concern, setConcern] = useState('')
   const [pain, setPain] = useState(0)
@@ -157,6 +174,22 @@ export default function ClinicApp() {
       setLoading(false)
     }
   }, [])
+  const reloadAssistantChats = useCallback(async () => {
+    setAssistantChatsLoading(true)
+    try {
+      const response = await fetch('/clinic-assistant-monitor', { cache: 'no-store' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Unable to load assistant chats.')
+      setAssistantChats(result.chats)
+      setAssistantChatsError('')
+    } catch (e) {
+      setAssistantChatsError(
+        e instanceof Error ? e.message : 'Unable to load assistant chats. Please retry.',
+      )
+    } finally {
+      setAssistantChatsLoading(false)
+    }
+  }, [])
   useEffect(() => {
     void reload()
   }, [reload])
@@ -165,25 +198,39 @@ export default function ClinicApp() {
 
     const events = new EventSource('/clinic-events')
     let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    let assistantRefreshTimer: ReturnType<typeof setTimeout> | undefined
     events.addEventListener('clinic-update', () => {
       if (refreshTimer) clearTimeout(refreshTimer)
       refreshTimer = setTimeout(() => void reload(), 100)
     })
+    events.addEventListener('assistant-chat-update', () => {
+      if (assistantRefreshTimer) clearTimeout(assistantRefreshTimer)
+      assistantRefreshTimer = setTimeout(() => {
+        if (data.user?.role === 'staff' && page === 'assistant-chats') void reloadAssistantChats()
+      }, 100)
+    })
     const fallback = setInterval(() => {
-      if (document.visibilityState === 'visible') void reload()
+      if (document.visibilityState === 'visible') {
+        void reload()
+        if (data.user?.role === 'staff' && page === 'assistant-chats') void reloadAssistantChats()
+      }
     }, 30000)
     const refreshOnVisible = () => {
-      if (document.visibilityState === 'visible') void reload()
+      if (document.visibilityState === 'visible') {
+        void reload()
+        if (data.user?.role === 'staff' && page === 'assistant-chats') void reloadAssistantChats()
+      }
     }
     document.addEventListener('visibilitychange', refreshOnVisible)
 
     return () => {
       events.close()
       if (refreshTimer) clearTimeout(refreshTimer)
+      if (assistantRefreshTimer) clearTimeout(assistantRefreshTimer)
       clearInterval(fallback)
       document.removeEventListener('visibilitychange', refreshOnVisible)
     }
-  }, [data?.user?.id, reload])
+  }, [data?.user?.id, data?.user?.role, page, reload, reloadAssistantChats])
   const notify = (text: string) => {
     setToast(text)
     setTimeout(() => setToast(''), 5000)
@@ -210,6 +257,7 @@ export default function ClinicApp() {
   const go = (p: string) => {
     setPage(p)
     setMobile(false)
+    if (p === 'assistant-chats') void reloadAssistantChats()
     window.scrollTo(0, 0)
   }
   const signout = async () => {
@@ -230,8 +278,11 @@ export default function ClinicApp() {
           text: 'Hello! I can share general dental information and help you prepare questions for your care team. What would you like to know?',
         },
       ])
+      setAssistantConversationId('')
       setAssistantConsent(false)
       setAssistantError('')
+      setAssistantChats([])
+      setAssistantChatsError('')
       setStep(0)
       setConcern('')
       setSymptoms('')
@@ -333,6 +384,7 @@ export default function ClinicApp() {
     ? [
         { id: 'overview', label: 'Dashboard & queue', icon: LayoutDashboard },
         { id: 'appointments', label: 'Appointments', icon: CalendarDays },
+        { id: 'assistant-chats', label: 'AI chat monitor', icon: Sparkles },
         { id: 'availability', label: 'Availability', icon: Clock3 },
         { id: 'audit', label: 'Review activity', icon: ShieldCheck },
       ]
@@ -407,14 +459,34 @@ export default function ClinicApp() {
     if (flag) {
       setDraft('')
       setSafety(true)
+      const urgentReply =
+        'Those symptoms may need urgent in-person care. Do not wait for this chat or an appointment. Call your local emergency service or seek emergency medical care now.'
       setMessages((current) => [
         ...current,
         { from: 'user', text },
-        {
-          from: 'bot',
-          text: 'Those symptoms may need urgent in-person care. Do not wait for this chat or an appointment. Call your local emergency service or seek emergency medical care now.',
-        },
+        { from: 'bot', text: urgentReply },
       ])
+      if (assistantConsent) {
+        const conversationId = assistantConversationId || crypto.randomUUID()
+        setAssistantConversationId(conversationId)
+        try {
+          const response = await fetch('/clinic-assistant', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              conversationId,
+              consent: true,
+              messages: [{ role: 'user', content: text }],
+            }),
+          })
+          const result = await response.json()
+          if (!response.ok) throw new Error(result.error || 'Unable to save this chat.')
+        } catch {
+          setAssistantError(
+            'Urgent guidance is shown here, but the clinic did not receive this message. Contact reception directly.',
+          )
+        }
+      }
       return
     }
     if (!assistantConsent) {
@@ -425,6 +497,8 @@ export default function ClinicApp() {
     setAssistantBusy(true)
     setAssistantError('')
     try {
+      const conversationId = assistantConversationId || crypto.randomUUID()
+      setAssistantConversationId(conversationId)
       const history = [...messages, { from: 'user', text }].slice(-8).map((message) => ({
         role: message.from === 'user' ? 'user' : 'assistant',
         content: message.text,
@@ -432,7 +506,7 @@ export default function ClinicApp() {
       const response = await fetch('/clinic-assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: history }),
+        body: JSON.stringify({ conversationId, consent: true, messages: history }),
       })
       const result = await response.json()
       if (!response.ok || typeof result.reply !== 'string')
@@ -896,7 +970,7 @@ export default function ClinicApp() {
                   </div>
                   <div className="chat-safety">
                     <ShieldCheck size={15} />
-                    Not a diagnosis or a substitute for a dentist. Not monitored for emergencies.
+                    Not a diagnosis or emergency service. Staff may not see a message immediately.
                   </div>
                   <div className="chat-messages" aria-live="polite">
                     {messages.map((m, i) => (
@@ -951,10 +1025,11 @@ export default function ClinicApp() {
                     />
                     <span>
                       I agree to send my recent chat history (my messages and AI replies, which may
-                      contain health information) to Google Gemini’s free tier. Google may use
-                      free-tier prompts and responses to improve its products. I will not include
-                      names, student IDs, or other identifying details. The clinic does not save
-                      this chat to my health record.{' '}
+                      contain health information) to Google Gemini’s free tier; Google may use
+                      free-tier content to improve its products. I also agree that authenticated
+                      clinic staff can view this chat and that it will be stored for up to 90 days,
+                      then deleted automatically. I will not include names, student IDs, or other
+                      identifying details.{' '}
                       <a
                         href="https://ai.google.dev/gemini-api/docs/pricing"
                         target="_blank"
@@ -971,8 +1046,19 @@ export default function ClinicApp() {
                   )}
                   <p className="chat-footer">
                     AI responses can be inaccurate. A licensed dentist must assess symptoms and make
-                    treatment decisions. Your intake is saved only when you select Save intake.
+                    treatment decisions. Unchecking consent stops future messages from being shared;
+                    already saved transcripts remain until their 90-day deletion date.
                   </p>
+                  {!isStaff && (
+                    <button
+                      type="button"
+                      className="secondary full mt-4"
+                      onClick={() => go('appointments')}
+                    >
+                      Request an appointment
+                      <ArrowRight size={16} />
+                    </button>
+                  )}
                 </section>
                 <aside>
                   <section className="panel">
@@ -1427,6 +1513,84 @@ export default function ClinicApp() {
                 ))}
                 {!data.audit.length && <p className="subtle small-text">No activity yet.</p>}
               </section>
+            </>
+          )}
+          {isStaff && page === 'assistant-chats' && (
+            <>
+              {heading(
+                'LIVE PATIENT SUPPORT',
+                'AI chat monitor',
+                'Review recent patient-assistant conversations. New messages sync while this page is open.',
+              )}
+              <div className="info-inline mb-4">
+                <ShieldCheck size={18} />
+                <p>
+                  Chats are linked to patient accounts, visible only to authorized clinic staff, and
+                  automatically deleted after 90 days. This monitor is not an emergency alert
+                  system.
+                </p>
+              </div>
+              <div className="grid gap-4">
+                {assistantChatsError && (
+                  <p className="chat-error" role="alert">
+                    {assistantChatsError}
+                  </p>
+                )}
+                {assistantChatsLoading && !assistantChats.length && (
+                  <p className="subtle small-text">Loading recent assistant conversations…</p>
+                )}
+                {assistantChats.map((chat) => {
+                  const isLive = Date.now() - Date.parse(chat.lastMessageAt) < 5 * 60 * 1000
+                  return (
+                    <section className="panel" key={chat.id}>
+                      <div className="section-title">
+                        <div>
+                          <h2>{chat.patientName}</h2>
+                          <p className="text-xs text-[#91a17f]">
+                            Started {fmt(chat.createdAt, true)} · Last message{' '}
+                            {fmt(chat.lastMessageAt, true)}
+                          </p>
+                        </div>
+                        <Badge tone={isLive ? 'green' : 'neutral'}>
+                          {isLive ? 'Active now' : 'Saved transcript'}
+                        </Badge>
+                      </div>
+                      <div className="chat-messages">
+                        {chat.messages.map((message) => (
+                          <div
+                            className={`message ${message.role === 'user' ? 'user' : 'bot'}`}
+                            key={message.id}
+                          >
+                            <div>
+                              <p>{message.content}</p>
+                              <small>
+                                {message.role === 'user' ? chat.patientName : 'Clinic assistant'} ·{' '}
+                                {fmt(message.createdAt)}
+                              </small>
+                            </div>
+                          </div>
+                        ))}
+                        {!chat.messages.length && (
+                          <p className="subtle small-text">No messages have been recorded yet.</p>
+                        )}
+                      </div>
+                      <p className="last-updated">
+                        Latest 20 messages shown · deletion scheduled {fmt(chat.expiresAt, true)}
+                      </p>
+                    </section>
+                  )
+                })}
+                {!assistantChatsLoading && !assistantChatsError && !assistantChats.length && (
+                  <section className="panel empty-state">
+                    <Sparkles size={32} className="mx-auto mb-4" />
+                    <h3>No consented assistant chats yet.</h3>
+                    <p className="mt-3">
+                      Patient chats appear here after the patient accepts the data notice and sends
+                      a message.
+                    </p>
+                  </section>
+                )}
+              </div>
             </>
           )}
           <footer className="page-footer">

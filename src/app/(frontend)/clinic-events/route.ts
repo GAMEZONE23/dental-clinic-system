@@ -36,12 +36,21 @@ export async function GET(request: Request) {
         }
         cleanup = stop
 
-        const notify = () => {
-          if (!closed) controller.enqueue(encoder.encode('event: clinic-update\ndata: {}\n\n'))
+        const notify = (event: string) => {
+          if (!closed) controller.enqueue(encoder.encode(`event: ${event}\ndata: {}\n\n`))
         }
 
         for (const table of realtimeTables) {
-          channel.on('postgres_changes', { event: '*', schema: 'public', table }, notify)
+          channel.on('postgres_changes', { event: '*', schema: 'public', table }, () =>
+            notify('clinic-update'),
+          )
+        }
+        if (profile.role === 'staff') {
+          channel.on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'clinic_assistant_messages' },
+            () => notify('assistant-chat-update'),
+          )
         }
 
         channel.subscribe((status) => {

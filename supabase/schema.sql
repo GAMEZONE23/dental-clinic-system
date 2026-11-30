@@ -1,4 +1,5 @@
 create extension if not exists pgcrypto with schema extensions;
+create extension if not exists pg_cron;
 
 create table if not exists public.clinic_profiles (
   id uuid primary key references auth.users (id) on delete cascade,
@@ -99,10 +100,35 @@ create table if not exists public.clinic_visit_records (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.clinic_assistant_conversations (
+  id uuid primary key default gen_random_uuid(),
+  patient_id uuid not null references public.clinic_profiles (id) on delete cascade,
+  consent_version text not null check (consent_version = 'assistant-monitor-90d-v1'),
+  consented_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  last_message_at timestamptz not null default now(),
+  expires_at timestamptz not null default (now() + interval '90 days')
+);
+
+create table if not exists public.clinic_assistant_messages (
+  id uuid primary key default gen_random_uuid(),
+  conversation_id uuid not null references public.clinic_assistant_conversations (id) on delete cascade,
+  patient_id uuid not null references public.clinic_profiles (id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content text not null check (char_length(trim(content)) between 1 and 2000),
+  created_at timestamptz not null default now()
+);
+
 create index if not exists clinic_slots_starts_at_idx on public.clinic_slots (starts_at);
 create index if not exists clinic_intakes_patient_created_idx on public.clinic_intakes (patient_id, created_at desc);
 create index if not exists clinic_appointments_patient_created_idx on public.clinic_appointments (patient_id, created_at desc);
 create index if not exists clinic_visit_records_patient_visited_idx on public.clinic_visit_records (patient_id, visited_at desc);
+create index if not exists clinic_assistant_conversations_patient_last_message_idx
+  on public.clinic_assistant_conversations (patient_id, last_message_at desc);
+create index if not exists clinic_assistant_conversations_expires_idx
+  on public.clinic_assistant_conversations (expires_at);
+create index if not exists clinic_assistant_messages_conversation_created_idx
+  on public.clinic_assistant_messages (conversation_id, created_at);
 
 create or replace function public.clinic_is_staff()
 returns boolean
@@ -127,6 +153,26 @@ begin
   return new;
 end;
 $$;
+
+create or replace function public.clinic_sync_assistant_message()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  update public.clinic_assistant_conversations
+  set last_message_at = greatest(last_message_at, new.created_at)
+  where id = new.conversation_id
+    and patient_id = new.patient_id;
+  return new;
+end;
+$$;
+
+drop trigger if exists clinic_assistant_messages_sync on public.clinic_assistant_messages;
+create trigger clinic_assistant_messages_sync
+after insert on public.clinic_assistant_messages
+for each row execute function public.clinic_sync_assistant_message();
 
 drop trigger if exists clinic_profiles_touch_updated_at on public.clinic_profiles;
 create trigger clinic_profiles_touch_updated_at
@@ -448,6 +494,8 @@ alter table public.clinic_appointments enable row level security;
 alter table public.clinic_queue_tickets enable row level security;
 alter table public.clinic_audit_log enable row level security;
 alter table public.clinic_visit_records enable row level security;
+alter table public.clinic_assistant_conversations enable row level security;
+alter table public.clinic_assistant_messages enable row level security;
 
 drop policy if exists clinic_profiles_select on public.clinic_profiles;
 create policy clinic_profiles_select on public.clinic_profiles
@@ -520,9 +568,42 @@ for all to authenticated
 using (public.clinic_is_staff())
 with check (public.clinic_is_staff());
 
+drop policy if exists clinic_assistant_conversations_select on public.clinic_assistant_conversations;
+create policy clinic_assistant_conversations_select on public.clinic_assistant_conversations
+for select to authenticated
+using (patient_id = auth.uid() or public.clinic_is_staff());
+
+drop policy if exists clinic_assistant_conversations_insert on public.clinic_assistant_conversations;
+create policy clinic_assistant_conversations_insert on public.clinic_assistant_conversations
+for insert to authenticated
+with check (
+  patient_id = auth.uid()
+  and consent_version = 'assistant-monitor-90d-v1'
+);
+
+drop policy if exists clinic_assistant_messages_select on public.clinic_assistant_messages;
+create policy clinic_assistant_messages_select on public.clinic_assistant_messages
+for select to authenticated
+using (patient_id = auth.uid() or public.clinic_is_staff());
+
+drop policy if exists clinic_assistant_messages_insert on public.clinic_assistant_messages;
+create policy clinic_assistant_messages_insert on public.clinic_assistant_messages
+for insert to authenticated
+with check (
+  patient_id = auth.uid()
+  and exists (
+    select 1
+    from public.clinic_assistant_conversations c
+    where c.id = conversation_id
+      and c.patient_id = auth.uid()
+      and c.expires_at > now()
+  )
+);
+
 revoke all on public.clinic_profiles, public.clinic_services, public.clinic_providers,
   public.clinic_slots, public.clinic_intakes, public.clinic_appointments,
-  public.clinic_queue_tickets, public.clinic_audit_log, public.clinic_visit_records
+  public.clinic_queue_tickets, public.clinic_audit_log, public.clinic_visit_records,
+  public.clinic_assistant_conversations, public.clinic_assistant_messages
 from anon, authenticated;
 
 grant select on public.clinic_profiles, public.clinic_services, public.clinic_providers,
@@ -534,6 +615,9 @@ grant insert, update, delete on public.clinic_slots to authenticated;
 grant insert, update, delete on public.clinic_visit_records to authenticated;
 grant select (id, ticket, status, arrived_at) on public.clinic_queue_tickets to authenticated;
 grant select on public.clinic_public_queue to authenticated;
+grant select on public.clinic_assistant_conversations, public.clinic_assistant_messages to authenticated;
+grant insert (id, patient_id, consent_version) on public.clinic_assistant_conversations to authenticated;
+grant insert (conversation_id, patient_id, role, content) on public.clinic_assistant_messages to authenticated;
 
 revoke all on function public.clinic_is_staff() from public, anon;
 revoke all on function public.clinic_submit_intake(text, integer, text) from public, anon;
@@ -566,7 +650,8 @@ begin
     'clinic_appointments',
     'clinic_queue_tickets',
     'clinic_audit_log',
-    'clinic_visit_records'
+    'clinic_visit_records',
+    'clinic_assistant_messages'
   ] loop
     if not exists (
       select 1
@@ -578,5 +663,37 @@ begin
       execute format('alter publication supabase_realtime add table public.%I', table_name);
     end if;
   end loop;
+end;
+$$;
+
+create or replace function public.clinic_purge_expired_assistant_conversations()
+returns void
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  delete from public.clinic_assistant_conversations
+  where expires_at <= now();
+end;
+$$;
+
+revoke all on function public.clinic_purge_expired_assistant_conversations() from public, anon, authenticated;
+
+do $$
+declare
+  existing_job record;
+begin
+  for existing_job in
+    select jobid from cron.job where jobname = 'clinic-assistant-transcript-retention'
+  loop
+    perform cron.unschedule(existing_job.jobid);
+  end loop;
+
+  perform cron.schedule(
+    'clinic-assistant-transcript-retention',
+    '0 * * * *',
+    'select public.clinic_purge_expired_assistant_conversations()'
+  );
 end;
 $$;

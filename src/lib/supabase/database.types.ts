@@ -165,6 +165,44 @@ export type Database = {
           visited_at: string
         }
       >
+      clinic_assistant_conversations: Table<
+        {
+          id: string
+          patient_id: string
+          consent_version: string
+          consented_at: string
+          created_at: string
+          last_message_at: string
+          expires_at: string
+        },
+        {
+          id?: string
+          patient_id: string
+          consent_version: string
+          consented_at?: string
+          created_at?: string
+          last_message_at?: string
+          expires_at?: string
+        }
+      >
+      clinic_assistant_messages: Table<
+        {
+          id: string
+          conversation_id: string
+          patient_id: string
+          role: 'user' | 'assistant'
+          content: string
+          created_at: string
+        },
+        {
+          id?: string
+          conversation_id: string
+          patient_id: string
+          role: 'user' | 'assistant'
+          content: string
+          created_at?: string
+        }
+      >
     }
     Views: {
       clinic_public_queue: {
