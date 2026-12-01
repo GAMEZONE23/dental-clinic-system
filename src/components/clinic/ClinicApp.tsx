@@ -138,6 +138,10 @@ export default function ClinicApp() {
   const [help, setHelp] = useState(false)
   const [profileName, setProfileName] = useState('')
   const [phone, setPhone] = useState('')
+  const [staffName, setStaffName] = useState('')
+  const [staffEmail, setStaffEmail] = useState('')
+  const [staffIdentifier, setStaffIdentifier] = useState('')
+  const [staffPassword, setStaffPassword] = useState('')
   const [slotDate, setSlotDate] = useState('')
   const [messages, setMessages] = useState<{ from: string; text: string }[]>([
     {
@@ -253,6 +257,34 @@ export default function ClinicApp() {
     } catch (e) {
       notify(e instanceof Error ? e.message : 'Connection lost. Please try again.')
       return null
+    } finally {
+      setBusy(false)
+    }
+  }
+  const createStaffAccount = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    try {
+      const response = await fetch('/clinic-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'create_staff',
+          name: staffName,
+          email: staffEmail,
+          identifier: staffIdentifier,
+          password: staffPassword,
+        }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error)
+      notify('Clinic staff account created.')
+      setStaffName('')
+      setStaffEmail('')
+      setStaffIdentifier('')
+      setStaffPassword('')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Unable to create the staff account.')
     } finally {
       setBusy(false)
     }
@@ -390,6 +422,7 @@ export default function ClinicApp() {
         { id: 'assistant-chats', label: 'AI chat monitor', icon: Sparkles },
         { id: 'availability', label: 'Availability', icon: Clock3 },
         { id: 'audit', label: 'Review activity', icon: ShieldCheck },
+        { id: 'staff-accounts', label: 'Staff accounts', icon: Users },
       ]
     : patientNav
   const current = data.appointments.find((a) => !['Cancelled', 'Completed'].includes(a.status))
@@ -1322,6 +1355,72 @@ export default function ClinicApp() {
                   </section>
                 )}
               </div>
+            </>
+          )}
+          {isStaff && page === 'staff-accounts' && (
+            <>
+              {heading(
+                'AUTHORIZED STAFF MANAGEMENT',
+                'Create clinic staff account',
+                'Create credentials for authorized clinic personnel only.',
+              )}
+              <form className="panel max-w-3xl" onSubmit={createStaffAccount}>
+                <SectionTitle title="Staff account details" />
+                <div className="form-grid">
+                  <label className="field">
+                    Full name
+                    <input
+                      required
+                      maxLength={120}
+                      value={staffName}
+                      onChange={(event) => setStaffName(event.target.value)}
+                      autoComplete="name"
+                    />
+                  </label>
+                  <label className="field">
+                    Staff email
+                    <input
+                      required
+                      type="email"
+                      value={staffEmail}
+                      onChange={(event) => setStaffEmail(event.target.value)}
+                      autoComplete="email"
+                    />
+                  </label>
+                  <label className="field">
+                    Employee ID
+                    <input
+                      required
+                      maxLength={80}
+                      value={staffIdentifier}
+                      onChange={(event) => setStaffIdentifier(event.target.value)}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="field">
+                    Temporary password
+                    <input
+                      required
+                      type="password"
+                      minLength={8}
+                      maxLength={128}
+                      value={staffPassword}
+                      onChange={(event) => setStaffPassword(event.target.value)}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                </div>
+                <div className="info-inline">
+                  <ShieldCheck size={20} />
+                  <p>
+                    This account will have authorized clinic workspace access after creation.
+                  </p>
+                </div>
+                <button className="primary" type="submit" disabled={busy}>
+                  Create staff account
+                  <Plus size={16} />
+                </button>
+              </form>
             </>
           )}
           {page === 'profile' && (

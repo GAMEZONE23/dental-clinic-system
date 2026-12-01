@@ -198,7 +198,7 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  insert into public.clinic_profiles (id, email, name, affiliation, identifier, consent)
+  insert into public.clinic_profiles (id, email, name, affiliation, identifier, consent, role)
   values (
     new.id,
     lower(new.email),
@@ -210,7 +210,11 @@ begin
       else 'Student'
     end,
     left(coalesce(new.raw_user_meta_data ->> 'identifier', ''), 80),
-    coalesce((new.raw_user_meta_data ->> 'consent')::boolean, false)
+    coalesce((new.raw_user_meta_data ->> 'consent')::boolean, false),
+    case
+      when new.raw_user_meta_data ->> 'role' = 'staff' then 'staff'
+      else 'patient'
+    end
   )
   on conflict (id) do update set email = excluded.email;
   return new;
