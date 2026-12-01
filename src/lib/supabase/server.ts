@@ -67,6 +67,7 @@ export async function getClinicProfile(
   const { data: authData, error: authError } = await supabase.auth.getUser()
   if (authError) throw authError
   if (!authData.user?.email_confirmed_at) return null
+  if (authData.user.app_metadata.provider !== 'email') return null
 
   const { data, error } = await supabase
     .from('clinic_profiles')
