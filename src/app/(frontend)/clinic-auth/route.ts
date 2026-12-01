@@ -37,7 +37,9 @@ export async function POST(request: Request) {
         typeof body.name !== 'string' ||
         !body.name.trim() ||
         body.name.length > 120 ||
-        !['Student', 'Faculty', 'Staff'].includes(String(body.affiliation)) ||
+        !['Student', 'Faculty', 'Staff', 'Clinic Staff'].includes(
+          String(body.affiliation),
+        ) ||
         typeof body.identifier !== 'string' ||
         !body.identifier.trim() ||
         body.identifier.length > 80 ||

@@ -15,6 +15,13 @@ create table if not exists public.clinic_profiles (
   updated_at timestamptz not null default now()
 );
 
+alter table public.clinic_profiles
+  drop constraint if exists clinic_profiles_affiliation_check;
+
+alter table public.clinic_profiles
+  add constraint clinic_profiles_affiliation_check
+  check (affiliation in ('Student', 'Faculty', 'Staff', 'Clinic Staff'));
+
 create table if not exists public.clinic_services (
   id uuid primary key default gen_random_uuid(),
   name text not null,
@@ -197,7 +204,8 @@ begin
     lower(new.email),
     left(coalesce(new.raw_user_meta_data ->> 'name', ''), 120),
     case
-      when new.raw_user_meta_data ->> 'affiliation' in ('Student', 'Faculty', 'Staff')
+      when new.raw_user_meta_data ->> 'affiliation'
+        in ('Student', 'Faculty', 'Staff', 'Clinic Staff')
         then new.raw_user_meta_data ->> 'affiliation'
       else 'Student'
     end,

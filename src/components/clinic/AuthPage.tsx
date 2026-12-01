@@ -297,6 +297,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
                       <option>Student</option>
                       <option>Faculty</option>
                       <option>Staff</option>
+                      <option>Clinic Staff</option>
                     </select>
                   </label>
                   <label className="auth-field">
