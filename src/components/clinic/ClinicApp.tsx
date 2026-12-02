@@ -27,7 +27,6 @@ import {
   Users,
   X,
   AlertTriangle,
-  Settings2,
 } from 'lucide-react'
 import './clinic.css'
 type Person = {
@@ -37,7 +36,7 @@ type Person = {
   phone?: string
   affiliation: string
   identifier: string
-  role: string
+  role: 'patient' | 'staff' | 'admin'
 }
 type Service = { id: string; name: string; duration: number }
 type Slot = { id: string; service: Service | string; startsAt: string }
@@ -116,6 +115,17 @@ const patientNav = [
   { id: 'queue', label: 'Live queue', icon: Users },
   { id: 'records', label: 'Health records', icon: ClipboardList },
   { id: 'assistant', label: 'Clinic assistant', icon: Sparkles },
+]
+const staffNav = [
+  { id: 'overview', label: 'Care dashboard', icon: LayoutDashboard },
+  { id: 'appointments', label: 'Appointments & queue', icon: CalendarDays },
+  { id: 'assistant-chats', label: 'Assistant chat monitor', icon: Sparkles },
+]
+const adminNav = [
+  { id: 'overview', label: 'Admin dashboard', icon: LayoutDashboard },
+  { id: 'staff-accounts', label: 'Staff accounts', icon: Users },
+  { id: 'availability', label: 'Availability', icon: CalendarDays },
+  { id: 'audit', label: 'Review activity', icon: ShieldCheck },
 ]
 export default function ClinicApp() {
   const [auth, setAuth] = useState<AuthView | null>(null)
@@ -415,16 +425,9 @@ export default function ClinicApp() {
     )
   const user = data.user
   const isStaff = user.role === 'staff'
-  const nav = isStaff
-    ? [
-        { id: 'overview', label: 'Dashboard & queue', icon: LayoutDashboard },
-        { id: 'appointments', label: 'Appointments', icon: CalendarDays },
-        { id: 'assistant-chats', label: 'Assistant chat monitor', icon: Sparkles },
-        { id: 'availability', label: 'Availability', icon: Clock3 },
-        { id: 'audit', label: 'Review activity', icon: ShieldCheck },
-        { id: 'staff-accounts', label: 'Staff accounts', icon: Users },
-      ]
-    : patientNav
+  const isAdmin = user.role === 'admin'
+  const isPatient = user.role === 'patient'
+  const nav = isAdmin ? adminNav : isStaff ? staffNav : patientNav
   const current = data.appointments.find((a) => !['Cancelled', 'Completed'].includes(a.status))
   const ownTicket = data.queue.find((q) => q.ticket === current?.ticket)
   const waiting = data.queue.filter((q) => q.status === 'Waiting').length
@@ -627,7 +630,7 @@ export default function ClinicApp() {
           </span>
         </button>
         <div className="workspace-label">
-          {isStaff ? 'CLINIC ADMINISTRATION' : 'PATIENT WORKSPACE'}
+          {isAdmin ? 'ADMINISTRATION' : isStaff ? 'CLINIC STAFF' : 'PATIENT WORKSPACE'}
         </div>
         <nav>
           {nav.map((n) => (
@@ -646,14 +649,28 @@ export default function ClinicApp() {
           <div className="support-icon">
             <ShieldCheck size={22} />
           </div>
-          <h3>{isStaff ? 'Human judgment. Always.' : 'A little help, anytime.'}</h3>
+          <h3>
+            {isAdmin
+              ? 'Oversight with accountability.'
+              : isStaff
+                ? 'Human judgment. Always.'
+                : 'A little help, anytime.'}
+          </h3>
           <p>
-            {isStaff
-              ? 'Review clinical priority and record the reason for every decision.'
-              : 'Questions about your dental care? Let’s talk.'}
+            {isAdmin
+              ? 'Manage access and clinic operations in the administrator workspace.'
+              : isStaff
+                ? 'Review clinical priority and record the reason for every decision.'
+                : 'Questions about your dental care? Let’s talk.'}
           </p>
-          <button onClick={() => (isStaff ? go('audit') : go('assistant'))}>
-            {isStaff ? 'View review activity' : 'Ask the assistant'}
+          <button
+            onClick={() => (isAdmin ? go('audit') : isStaff ? go('appointments') : go('assistant'))}
+          >
+            {isAdmin
+              ? 'View review activity'
+              : isStaff
+                ? 'Review appointments'
+                : 'Ask the assistant'}
             <ArrowRight size={15} />
           </button>
         </div>
@@ -662,13 +679,6 @@ export default function ClinicApp() {
             <ShieldCheck size={18} />
             Help & privacy
           </button>
-          {isStaff && (
-            <a className="nav-item" href="/admin">
-              <Settings2 size={18} />
-              Clinic management
-              <ChevronRight size={14} />
-            </a>
-          )}
           <button className="nav-item" disabled={busy} onClick={() => void signout()}>
             <LogOut size={18} />
             Sign out
@@ -685,7 +695,11 @@ export default function ClinicApp() {
             <span>
               <strong>{user.name}</strong>
               <small>
-                {isStaff ? 'Authorized care team' : `${user.affiliation} · Hamtic Campus`}
+                {isAdmin
+                  ? 'Clinic administrator'
+                  : isStaff
+                    ? 'Authorized care team'
+                    : `${user.affiliation} · Hamtic Campus`}
               </small>
             </span>
             <ChevronRight size={14} />
@@ -703,7 +717,9 @@ export default function ClinicApp() {
             >
               <Menu size={21} />
             </button>
-            <span>{isStaff ? 'Clinic workspace' : 'My workspace'}</span>
+            <span>
+              {isAdmin ? 'Admin workspace' : isStaff ? 'Clinic staff workspace' : 'My workspace'}
+            </span>
             <ChevronRight size={14} />
             <strong>{nav.find((n) => n.id === page)?.label || 'My profile'}</strong>
           </div>
@@ -748,7 +764,7 @@ export default function ClinicApp() {
               </button>
             </div>
           )}
-          {page === 'overview' && !isStaff && (
+          {page === 'overview' && isPatient && (
             <>
               {heading(
                 'YOUR HEALTH, A LITTLE SIMPLER',
@@ -912,7 +928,7 @@ export default function ClinicApp() {
               </div>
             </>
           )}
-          {page === 'appointments' && !isStaff && (
+          {page === 'appointments' && isPatient && (
             <>
               {heading(
                 'MAKE TIME FOR YOUR SMILE',
@@ -1023,7 +1039,7 @@ export default function ClinicApp() {
               </div>
             </>
           )}
-          {page === 'assistant' && (
+          {isPatient && page === 'assistant' && (
             <>
               {heading(
                 'AI DENTAL INFORMATION',
@@ -1114,7 +1130,7 @@ export default function ClinicApp() {
                     consent stops future messages from being saved; already saved transcripts remain
                     until their 90-day deletion date.
                   </p>
-                  {!isStaff && (
+                  {isPatient && (
                     <div className="mt-4">
                       <button
                         type="button"
@@ -1245,7 +1261,7 @@ export default function ClinicApp() {
               </div>
             </>
           )}
-          {page === 'queue' && (
+          {isPatient && page === 'queue' && (
             <>
               {heading(
                 'LESS GUESSING. MORE PEACE OF MIND.',
@@ -1326,7 +1342,7 @@ export default function ClinicApp() {
               </div>
             </>
           )}
-          {page === 'records' && (
+          {isPatient && page === 'records' && (
             <>
               {heading(
                 'YOUR CARE, CONNECTED',
@@ -1358,7 +1374,7 @@ export default function ClinicApp() {
               </div>
             </>
           )}
-          {isStaff && page === 'staff-accounts' && (
+          {isAdmin && page === 'staff-accounts' && (
             <>
               {heading(
                 'AUTHORIZED STAFF MANAGEMENT',
@@ -1479,12 +1495,90 @@ export default function ClinicApp() {
               </form>
             </>
           )}
+          {isAdmin && page === 'overview' && (
+            <>
+              {heading(
+                'ADMINISTRATION',
+                'Admin dashboard',
+                'Manage staff access, appointment availability, and clinic oversight.',
+              )}
+              <div className="admin-stats">
+                {[
+                  [CalendarDays, 'Open appointment slots', data.slots.length],
+                  [Stethoscope, 'Active clinic services', data.services.length],
+                  [ShieldCheck, 'Recent audit entries', data.audit.length],
+                  [Users, 'Staff accounts', 'Manage'],
+                ].map(([Icon, label, value]) => {
+                  const StatIcon = Icon as typeof Heart
+                  return (
+                    <div className="panel stat-card" key={String(label)}>
+                      <IconBox>
+                        <StatIcon size={22} />
+                      </IconBox>
+                      <div>
+                        <span>{String(label)}</span>
+                        <strong>{String(value)}</strong>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+              <div className="dashboard-grid">
+                <section className="panel">
+                  <div className="section-title">
+                    <h2>Recent administrative activity</h2>
+                    <button className="text-link" onClick={() => go('audit')}>
+                      View audit log
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+                  {data.audit.slice(0, 6).map((entry) => (
+                    <div className="border-b border-[#e6ecdf] py-4" key={entry.id}>
+                      <strong className="text-xs">{entry.event}</strong>
+                      <p className="mt-1 text-xs text-[#91a17f]">
+                        {entry.reason || 'Clinic activity'} · {fmt(entry.createdAt)}
+                      </p>
+                    </div>
+                  ))}
+                  {!data.audit.length && (
+                    <p className="subtle small-text">No administrative activity recorded yet.</p>
+                  )}
+                </section>
+                <aside className="right-column grid content-start gap-5">
+                  <section className="panel">
+                    <SectionTitle title="Administration" />
+                    <div className="grid gap-3">
+                      <button className="primary full" onClick={() => go('staff-accounts')}>
+                        Manage staff accounts
+                        <Users size={15} />
+                      </button>
+                      <button className="secondary full" onClick={() => go('availability')}>
+                        Manage appointment availability
+                        <CalendarDays size={15} />
+                      </button>
+                      <button className="secondary full" onClick={() => go('audit')}>
+                        Review activity log
+                        <ShieldCheck size={15} />
+                      </button>
+                    </div>
+                  </section>
+                  <section className="panel">
+                    <SectionTitle title="Role separation" />
+                    <p className="subtle small-text">
+                      Clinic staff manage patient appointments, queue, and assistant conversations.
+                      Administrators manage staff accounts, availability, and oversight.
+                    </p>
+                  </section>
+                </aside>
+              </div>
+            </>
+          )}
           {isStaff && page === 'overview' && (
             <>
               {heading(
-                'CLINIC ADMINISTRATION',
-                'Clinic dashboard',
-                'Monitor today’s care, review requests, and manage clinic operations.',
+                'CLINICAL STAFF',
+                'Care dashboard',
+                'Monitor the patient queue and coordinate appointment requests.',
               )}
               <div className="admin-stats">
                 {[
@@ -1565,7 +1659,8 @@ export default function ClinicApp() {
                     ))}
                     {!upcomingAppointments.length && (
                       <p className="subtle small-text">
-                        No upcoming appointments. Publish an available time to get started.
+                        No upcoming appointments. Contact an administrator if availability needs to
+                        be published.
                       </p>
                     )}
                   </section>
@@ -1607,13 +1702,13 @@ export default function ClinicApp() {
                         Review appointments
                         <ArrowRight size={15} />
                       </button>
-                      <button className="secondary full" onClick={() => go('availability')}>
-                        <Plus size={15} />
-                        Publish availability
+                      <button className="secondary full" onClick={() => go('assistant-chats')}>
+                        <Sparkles size={15} />
+                        Review assistant chats
                       </button>
-                      <button className="secondary full" onClick={() => go('staff-accounts')}>
-                        <Users size={15} />
-                        Manage staff accounts
+                      <button className="secondary full" onClick={() => go('appointments')}>
+                        <AlertTriangle size={15} />
+                        Review flagged cases
                       </button>
                     </div>
                   </section>
@@ -1649,7 +1744,7 @@ export default function ClinicApp() {
           {isStaff && page === 'appointments' && (
             <>
               {heading(
-                'CLINIC ADMINISTRATION',
+                'CLINIC STAFF',
                 'Appointments',
                 'Review requests, confirm arrival, and keep patient care moving.',
               )}
@@ -1668,9 +1763,9 @@ export default function ClinicApp() {
                       onChange={(event) => setSearch(event.target.value)}
                     />
                   </div>
-                  <button className="secondary small" onClick={() => go('availability')}>
-                    <Plus size={15} />
-                    Publish a time
+                  <button className="text-link" onClick={() => void reload()}>
+                    Refresh
+                    <RefreshCw size={13} />
                   </button>
                 </div>
                 <div className="table-scroll">
@@ -1751,7 +1846,7 @@ export default function ClinicApp() {
               </section>
             </>
           )}
-          {isStaff && page === 'availability' && (
+          {isAdmin && page === 'availability' && (
             <>
               {heading(
                 'MAKE ROOM FOR CARE',
@@ -1817,7 +1912,7 @@ export default function ClinicApp() {
               </div>
             </>
           )}
-          {isStaff && page === 'audit' && (
+          {isAdmin && page === 'audit' && (
             <>
               {heading(
                 'ACCOUNTABLE CARE',

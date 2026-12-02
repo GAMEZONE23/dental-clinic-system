@@ -292,7 +292,7 @@
 }
 .auth-role-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   background: #f4f6ef;
   border: 1px solid #edf0e6;
   padding: 4px;

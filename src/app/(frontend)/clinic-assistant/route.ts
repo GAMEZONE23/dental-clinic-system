@@ -28,8 +28,7 @@ function createClinicReply(message: string): string {
     return 'You can contact the clinic at 09159740688 or hamtic.health@antiquespride.edu.ph.'
   if (mentions('holiday', 'holidays'))
     return 'The clinic is closed on holidays. For help, call 09159740688 or email hamtic.health@antiquespride.edu.ph.'
-  if (mentions('lunch', 'break time'))
-    return 'The clinic lunch break is from 12:00 PM to 1:00 PM.'
+  if (mentions('lunch', 'break time')) return 'The clinic lunch break is from 12:00 PM to 1:00 PM.'
   if (mentions('friday'))
     return 'Friday is designated for faculty and staff. Oral consultation is available from 8:00 AM to 5:00 PM, and oral extraction from 8:30 AM to 11:30 AM. The lunch break is 12:00 PM to 1:00 PM. Appointments are required; walk-ins are not accepted.'
   if (mentions('hour', 'schedule', 'open', 'close', 'what time', 'when'))
@@ -91,6 +90,8 @@ export async function POST(request: Request) {
     const supabase = await createSupabaseServerClient()
     const user = await getClinicProfile(supabase)
     if (!user) return json({ error: 'Please sign in to use the clinic assistant.' }, 401)
+    if (user.role !== 'patient')
+      return json({ error: 'The clinic assistant is available in the patient workspace.' }, 403)
     if (body.consent !== true)
       return json({ error: 'Accept the assistant chat data notice before sending.' }, 403)
     if (

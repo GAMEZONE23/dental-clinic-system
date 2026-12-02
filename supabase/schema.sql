@@ -9,7 +9,7 @@ create table if not exists public.clinic_profiles (
   identifier text not null check (char_length(identifier) between 1 and 80),
   phone text not null default '' check (char_length(phone) <= 30),
   consent boolean not null default false check (consent),
-  role text not null default 'patient' check (role in ('patient', 'staff')),
+  role text not null default 'patient' check (role in ('patient', 'staff', 'admin')),
   reminders boolean not null default false,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -21,6 +21,13 @@ alter table public.clinic_profiles
 alter table public.clinic_profiles
   add constraint clinic_profiles_affiliation_check
   check (affiliation in ('Student', 'Faculty', 'Staff', 'Clinic Staff'));
+
+alter table public.clinic_profiles
+  drop constraint if exists clinic_profiles_role_check;
+
+alter table public.clinic_profiles
+  add constraint clinic_profiles_role_check
+  check (role in ('patient', 'staff', 'admin'));
 
 create table if not exists public.clinic_services (
   id uuid primary key default gen_random_uuid(),
@@ -150,6 +157,32 @@ as $$
   );
 $$;
 
+create or replace function public.clinic_is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.clinic_profiles p
+    where p.id = auth.uid() and p.role = 'admin'
+  );
+$$;
+
+create or replace function public.clinic_is_patient()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select exists (
+    select 1 from public.clinic_profiles p
+    where p.id = auth.uid() and p.role = 'patient'
+  );
+$$;
+
 create or replace function public.clinic_touch_updated_at()
 returns trigger
 language plpgsql
@@ -212,7 +245,8 @@ begin
     left(coalesce(new.raw_user_meta_data ->> 'identifier', ''), 80),
     coalesce((new.raw_user_meta_data ->> 'consent')::boolean, false),
     case
-      when new.raw_user_meta_data ->> 'role' = 'staff' then 'staff'
+      when new.raw_app_meta_data ->> 'clinic_role' in ('staff', 'admin')
+        then new.raw_app_meta_data ->> 'clinic_role'
       else 'patient'
     end
   )
@@ -239,8 +273,8 @@ as $$
 declare
   new_id uuid;
 begin
-  if auth.uid() is null then
-    raise exception 'Sign in is required.';
+  if not public.clinic_is_patient() then
+    raise exception 'Patient authorization is required.';
   end if;
   if p_concern is null or char_length(trim(p_concern)) not between 1 and 3000
     or p_pain is null or p_pain not between 0 and 10
@@ -274,11 +308,8 @@ declare
   selected_slot public.clinic_slots%rowtype;
   new_appointment_id uuid;
 begin
-  if auth.uid() is null then
-    raise exception 'Sign in is required.';
-  end if;
-  if public.clinic_is_staff() then
-    raise exception 'Patient accounts are required to request appointments.';
+  if not public.clinic_is_patient() then
+    raise exception 'Patient authorization is required.';
   end if;
 
   select * into selected_slot
@@ -319,6 +350,10 @@ as $$
 declare
   selected_appointment public.clinic_appointments%rowtype;
 begin
+  if not public.clinic_is_patient() then
+    raise exception 'Patient authorization is required.';
+  end if;
+
   select * into selected_appointment
   from public.clinic_appointments
   where id = p_appointment_id and patient_id = auth.uid()
@@ -395,8 +430,8 @@ as $$
 declare
   new_slot_id uuid;
 begin
-  if not public.clinic_is_staff() then
-    raise exception 'Staff authorization is required.';
+  if not public.clinic_is_admin() then
+    raise exception 'Administrator authorization is required.';
   end if;
   if p_starts_at is null or p_starts_at <= now()
     or not exists (select 1 from public.clinic_services where id = p_service_id and active) then
@@ -525,40 +560,49 @@ create policy clinic_services_select on public.clinic_services
 for select to authenticated using (true);
 
 drop policy if exists clinic_services_staff_write on public.clinic_services;
-create policy clinic_services_staff_write on public.clinic_services
+drop policy if exists clinic_services_admin_write on public.clinic_services;
+create policy clinic_services_admin_write on public.clinic_services
 for all to authenticated
-using (public.clinic_is_staff())
-with check (public.clinic_is_staff());
+using (public.clinic_is_admin())
+with check (public.clinic_is_admin());
 
 drop policy if exists clinic_providers_select on public.clinic_providers;
 create policy clinic_providers_select on public.clinic_providers
 for select to authenticated using (true);
 
 drop policy if exists clinic_providers_staff_write on public.clinic_providers;
-create policy clinic_providers_staff_write on public.clinic_providers
+drop policy if exists clinic_providers_admin_write on public.clinic_providers;
+create policy clinic_providers_admin_write on public.clinic_providers
 for all to authenticated
-using (public.clinic_is_staff())
-with check (public.clinic_is_staff());
+using (public.clinic_is_admin())
+with check (public.clinic_is_admin());
 
 drop policy if exists clinic_slots_select on public.clinic_slots;
 create policy clinic_slots_select on public.clinic_slots
 for select to authenticated using (true);
 
 drop policy if exists clinic_slots_staff_write on public.clinic_slots;
-create policy clinic_slots_staff_write on public.clinic_slots
+drop policy if exists clinic_slots_admin_write on public.clinic_slots;
+create policy clinic_slots_admin_write on public.clinic_slots
 for all to authenticated
-using (public.clinic_is_staff())
-with check (public.clinic_is_staff());
+using (public.clinic_is_admin())
+with check (public.clinic_is_admin());
 
 drop policy if exists clinic_intakes_select on public.clinic_intakes;
 create policy clinic_intakes_select on public.clinic_intakes
 for select to authenticated
-using (patient_id = auth.uid() or public.clinic_is_staff());
+using (
+  (patient_id = auth.uid() and public.clinic_is_patient())
+  or public.clinic_is_staff()
+);
 
 drop policy if exists clinic_appointments_select on public.clinic_appointments;
 create policy clinic_appointments_select on public.clinic_appointments
 for select to authenticated
-using (patient_id = auth.uid() or public.clinic_is_staff());
+using (
+  (patient_id = auth.uid() and public.clinic_is_patient())
+  or public.clinic_is_staff()
+);
 
 drop policy if exists clinic_queue_select on public.clinic_queue_tickets;
 create policy clinic_queue_select on public.clinic_queue_tickets
@@ -566,13 +610,18 @@ for select to authenticated
 using (status in ('Waiting', 'Called', 'In consultation') or public.clinic_is_staff());
 
 drop policy if exists clinic_audit_staff_select on public.clinic_audit_log;
-create policy clinic_audit_staff_select on public.clinic_audit_log
-for select to authenticated using (public.clinic_is_staff());
+
+drop policy if exists clinic_audit_admin_select on public.clinic_audit_log;
+create policy clinic_audit_admin_select on public.clinic_audit_log
+for select to authenticated using (public.clinic_is_admin());
 
 drop policy if exists clinic_visit_records_select on public.clinic_visit_records;
 create policy clinic_visit_records_select on public.clinic_visit_records
 for select to authenticated
-using (patient_id = auth.uid() or public.clinic_is_staff());
+using (
+  (patient_id = auth.uid() and public.clinic_is_patient())
+  or public.clinic_is_staff()
+);
 
 drop policy if exists clinic_visit_records_staff_write on public.clinic_visit_records;
 create policy clinic_visit_records_staff_write on public.clinic_visit_records
@@ -583,26 +632,34 @@ with check (public.clinic_is_staff());
 drop policy if exists clinic_assistant_conversations_select on public.clinic_assistant_conversations;
 create policy clinic_assistant_conversations_select on public.clinic_assistant_conversations
 for select to authenticated
-using (patient_id = auth.uid() or public.clinic_is_staff());
+using (
+  (patient_id = auth.uid() and public.clinic_is_patient())
+  or public.clinic_is_staff()
+);
 
 drop policy if exists clinic_assistant_conversations_insert on public.clinic_assistant_conversations;
 create policy clinic_assistant_conversations_insert on public.clinic_assistant_conversations
 for insert to authenticated
 with check (
   patient_id = auth.uid()
+  and public.clinic_is_patient()
   and consent_version = 'assistant-monitor-90d-v1'
 );
 
 drop policy if exists clinic_assistant_messages_select on public.clinic_assistant_messages;
 create policy clinic_assistant_messages_select on public.clinic_assistant_messages
 for select to authenticated
-using (patient_id = auth.uid() or public.clinic_is_staff());
+using (
+  (patient_id = auth.uid() and public.clinic_is_patient())
+  or public.clinic_is_staff()
+);
 
 drop policy if exists clinic_assistant_messages_insert on public.clinic_assistant_messages;
 create policy clinic_assistant_messages_insert on public.clinic_assistant_messages
 for insert to authenticated
 with check (
   patient_id = auth.uid()
+  and public.clinic_is_patient()
   and exists (
     select 1
     from public.clinic_assistant_conversations c
@@ -632,6 +689,8 @@ grant insert (id, patient_id, consent_version) on public.clinic_assistant_conver
 grant insert (conversation_id, patient_id, role, content) on public.clinic_assistant_messages to authenticated;
 
 revoke all on function public.clinic_is_staff() from public, anon;
+revoke all on function public.clinic_is_admin() from public, anon;
+revoke all on function public.clinic_is_patient() from public, anon;
 revoke all on function public.clinic_submit_intake(text, integer, text) from public, anon;
 revoke all on function public.clinic_book_appointment(uuid, uuid) from public, anon;
 revoke all on function public.clinic_cancel_appointment(uuid) from public, anon;
@@ -639,6 +698,8 @@ revoke all on function public.clinic_review_appointment(uuid, text, text, text) 
 revoke all on function public.clinic_create_slot(uuid, timestamptz) from public, anon;
 revoke all on function public.clinic_staff_queue() from public, anon;
 grant execute on function public.clinic_is_staff() to authenticated;
+grant execute on function public.clinic_is_admin() to authenticated;
+grant execute on function public.clinic_is_patient() to authenticated;
 grant execute on function public.clinic_submit_intake(text, integer, text) to authenticated;
 grant execute on function public.clinic_book_appointment(uuid, uuid) to authenticated;
 grant execute on function public.clinic_cancel_appointment(uuid) to authenticated;

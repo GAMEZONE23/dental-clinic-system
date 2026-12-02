@@ -27,12 +27,27 @@ and the clinic database.
 3. Apply [`supabase/schema.sql`](./supabase/schema.sql) to the Supabase project. Reapply it
    after schema updates; it enables authenticated real-time updates and schedules automatic
    deletion of consented assistant transcripts after 90 days using Supabase Cron (`pg_cron`).
-4. The clinic assistant uses an in-app clinic knowledge guide and does not send chat messages to
+4. Create and confirm an account for the person who will be the first administrator. Then promote
+   that profile from the Supabase SQL Editor:
+
+   ```sql
+   update public.clinic_profiles
+   set role = 'admin'
+   where lower(email) = lower('admin@example.edu')
+   returning id, email, role;
+   ```
+
+   Replace the example email with the confirmed account's email. The query should return one row.
+   The administrator can then create authorized clinic staff accounts from the admin dashboard.
+   Review existing `staff` and `admin` profile roles in Supabase when upgrading; this schema does
+   not automatically revoke existing role assignments.
+
+5. The clinic assistant uses an in-app clinic knowledge guide and does not send chat messages to
    an external AI provider. With patient consent, transcripts are saved in Supabase for up to 90
    days so authenticated clinic staff can review them, then deleted automatically. The assistant
    provides general information, not diagnosis or treatment. Patients can submit appointment
    requests from the assistant or appointments page, but clinic staff must confirm them.
-5. Start the development server:
+6. Start the development server:
 
    ```sh
    pnpm dev

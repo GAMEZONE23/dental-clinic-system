@@ -29,11 +29,10 @@ export async function POST(request: Request) {
 
     if (body.action === 'create_staff') {
       const actor = await getClinicProfile(supabase)
-      if (!actor || actor.role !== 'staff')
-        return json({ error: 'Staff authorization is required.' }, 403)
+      if (!actor || actor.role !== 'admin')
+        return json({ error: 'Administrator authorization is required.' }, 403)
 
-      const staffEmail =
-        typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+      const staffEmail = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
       const staffPassword = typeof body.password === 'string' ? body.password : ''
       if (
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(staffEmail) ||
@@ -85,8 +84,8 @@ export async function POST(request: Request) {
           affiliation: 'Clinic Staff',
           identifier: body.identifier.trim(),
           consent: true,
-          role: 'staff',
         },
+        app_metadata: { clinic_role: 'staff' },
       })
       if (createError) throw createError
       return json({ success: true, confirmationRequired: false })
@@ -141,6 +140,8 @@ export async function POST(request: Request) {
     }
 
     if (body.action !== 'login') return json({ error: 'Invalid action.' }, 400)
+    if (!['patient', 'staff', 'admin'].includes(String(body.workspaceRole)))
+      return json({ error: 'Choose a valid sign-in workspace.' }, 400)
 
     const { error: loginError } = await supabase.auth.signInWithPassword({ email, password })
     if (loginError)
@@ -172,13 +173,13 @@ export async function POST(request: Request) {
       )
     }
 
-    if (body.staff === true && profile.role !== 'staff') {
+    if (profile.role !== body.workspaceRole) {
       const { error: signOutError } = await supabase.auth.signOut()
       if (signOutError) throw signOutError
       return json(
         {
           error:
-            'This account does not have staff access. Sign in as a patient or contact your administrator.',
+            'This account is not authorized for the selected workspace. Choose the correct sign-in type or contact your administrator.',
         },
         403,
       )

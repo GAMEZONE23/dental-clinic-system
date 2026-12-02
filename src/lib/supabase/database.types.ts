@@ -17,7 +17,7 @@ export type Database = {
           identifier: string
           phone: string
           consent: boolean
-          role: 'patient' | 'staff'
+          role: 'patient' | 'staff' | 'admin'
           reminders: boolean
           created_at: string
           updated_at: string
@@ -30,7 +30,7 @@ export type Database = {
           identifier: string
           phone?: string
           consent: boolean
-          role?: 'patient' | 'staff'
+          role?: 'patient' | 'staff' | 'admin'
           reminders?: boolean
         },
         { name?: string; phone?: string; reminders?: boolean }
@@ -237,6 +237,8 @@ export type Database = {
         }[]
       }
       clinic_is_staff: { Args: Record<PropertyKey, never>; Returns: boolean }
+      clinic_is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      clinic_is_patient: { Args: Record<PropertyKey, never>; Returns: boolean }
     }
     Enums: Record<string, never>
     CompositeTypes: Record<string, never>

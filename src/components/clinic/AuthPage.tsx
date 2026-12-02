@@ -20,19 +20,21 @@ import {
   Users,
   X,
 } from 'lucide-react'
-export type AuthView = 'signin' | 'signup' | 'admin-signin'
+export type AuthView = 'signin' | 'signup' | 'staff-signin' | 'admin-signin'
 type Props = {
   view: AuthView
   onNavigate: (view: AuthView) => void
   onEnter: (
-    role: 'patient' | 'admin',
+    role: 'patient' | 'staff' | 'admin',
     profile?: { name: string; email: string; affiliation: string; identifier: string },
   ) => void
   onExplore: () => void
 }
 export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props) {
   const signup = view === 'signup'
+  const staff = view === 'staff-signin'
   const admin = view === 'admin-signin'
+  const privileged = staff || admin
   const [showPassword, setShowPassword] = useState(false)
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -69,7 +71,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
           affiliation,
           identifier,
           consent: signup,
-          staff: admin,
+          workspaceRole: signup ? undefined : admin ? 'admin' : staff ? 'staff' : 'patient',
         }),
       })
       const result = await response.json()
@@ -83,7 +85,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
         setConfirmationEmail(email)
         return
       }
-      onEnter(admin ? 'admin' : 'patient')
+      onEnter(admin ? 'admin' : staff ? 'staff' : 'patient')
     } catch {
       setError('Connection lost. Please try again.')
     } finally {
@@ -103,7 +105,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
     if (returnToSignIn) onNavigate('signin')
   }
   return (
-    <div className={`auth-page ${admin ? 'auth-admin' : ''}`}>
+    <div className={`auth-page ${privileged ? 'auth-admin' : ''}`}>
       <aside className="auth-story">
         <button className="brand auth-brand" onClick={onExplore} aria-label="Explore Campuscare">
           <span className="brand-mark">
@@ -123,10 +125,14 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
         <div className="auth-story-content">
           <span className="auth-kicker">
             <span />
-            {admin ? 'THE CARE TEAM WORKSPACE' : 'YOUR CAMPUS. YOUR CARE.'}
+            {admin
+              ? 'ADMINISTRATION WORKSPACE'
+              : staff
+                ? 'CLINICAL STAFF WORKSPACE'
+                : 'YOUR CAMPUS. YOUR CARE.'}
           </span>
           <h1>
-            {admin ? (
+            {privileged ? (
               <>
                 Better tools.
                 <br />
@@ -145,8 +151,10 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
           </h1>
           <p>
             {admin
-              ? 'A clearer view of every visit, every patient, and every next step. Welcome to your clinic workspace.'
-              : 'From your first question to your next appointment, your campus dental team is with you every step of the way.'}
+              ? 'Manage authorized accounts, appointment availability, and clinic oversight.'
+              : staff
+                ? 'Review patient appointments, clinic queue, and assistant conversations.'
+                : 'From your first question to your next appointment, your campus dental team is with you every step of the way.'}
           </p>
           <div className="auth-illustration" aria-hidden="true">
             <div className="auth-orbit one" />
@@ -177,10 +185,18 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
               </span>
               <div>
                 <strong>
-                  {admin ? 'Today’s clinic, connected.' : 'Your next visit, simplified.'}
+                  {admin
+                    ? 'Clinic operations, organized.'
+                    : staff
+                      ? 'Patient care, connected.'
+                      : 'Your next visit, simplified.'}
                 </strong>
                 <small>
-                  {admin ? 'Appointments · Patients · Priority queue' : 'Book. Check in. Smile.'}
+                  {admin
+                    ? 'Access · Availability · Audit'
+                    : staff
+                      ? 'Queue · Appointments · Care'
+                      : 'Book. Check in. Smile.'}
                 </small>
               </div>
               <Check size={15} />
@@ -224,16 +240,22 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
             Back to clinic
           </button>
           <span>
-            New here?{' '}
-            <button onClick={() => onNavigate(signup ? 'signin' : 'signup')}>
-              {signup ? 'Sign in' : 'Create an account'}
-              <ArrowRight size={13} />
-            </button>
+            {privileged ? (
+              'Authorized access only'
+            ) : (
+              <>
+                New here?{' '}
+                <button onClick={() => onNavigate(signup ? 'signin' : 'signup')}>
+                  {signup ? 'Sign in' : 'Create an account'}
+                  <ArrowRight size={13} />
+                </button>
+              </>
+            )}
           </span>
         </header>
         <div className={`auth-form-container ${signup ? 'signup-container' : ''}`}>
           <span className="auth-form-symbol">
-            {admin ? (
+            {privileged ? (
               <Stethoscope size={25} />
             ) : signup ? (
               <UserRound size={25} />
@@ -242,34 +264,52 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
             )}
           </span>
           <span className="eyebrow">
-            {admin ? 'FOR AUTHORIZED CLINIC PERSONNEL' : 'GOOD CARE STARTS HERE'}
+            {admin
+              ? 'FOR ADMINISTRATORS'
+              : staff
+                ? 'FOR AUTHORIZED CLINIC STAFF'
+                : 'GOOD CARE STARTS HERE'}
           </span>
           <h2>
             {signup
               ? 'Your care starts with you.'
               : admin
-                ? 'Welcome, care team.'
-                : 'Welcome back.'}
+                ? 'Welcome, administrator.'
+                : staff
+                  ? 'Welcome, clinic staff.'
+                  : 'Welcome back.'}
           </h2>
           <p className="auth-subtitle">
             {signup
               ? 'Create your account for a healthier campus experience.'
               : admin
-                ? 'Sign in to keep your clinic and patient care connected.'
-                : 'A little care is always a good place to start.'}
+                ? 'Sign in to manage clinic administration.'
+                : staff
+                  ? 'Sign in to manage clinic care.'
+                  : 'A little care is always a good place to start.'}
           </p>
           {!signup && (
             <div className="auth-role-tabs">
-              <button className={!admin ? 'selected' : ''} onClick={() => onNavigate('signin')}>
+              <button
+                className={!privileged ? 'selected' : ''}
+                onClick={() => onNavigate('signin')}
+              >
                 <UserRound size={16} />
                 Patient
+              </button>
+              <button
+                className={staff ? 'selected' : ''}
+                onClick={() => onNavigate('staff-signin')}
+              >
+                <Stethoscope size={16} />
+                Clinic staff
               </button>
               <button
                 className={admin ? 'selected' : ''}
                 onClick={() => onNavigate('admin-signin')}
               >
-                <Stethoscope size={16} />
-                Clinic staff
+                <ShieldCheck size={16} />
+                Admin
               </button>
             </div>
           )}
@@ -316,14 +356,18 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
               </>
             )}
             <label className="auth-field">
-              {admin ? 'Staff email address' : 'Email address'}
+              {admin
+                ? 'Administrator email address'
+                : staff
+                  ? 'Staff email address'
+                  : 'Email address'}
               <div>
                 <Mail size={17} />
                 <input
                   type="email"
                   required
                   autoComplete="username"
-                  placeholder={admin ? 'you@clinic.example.edu' : 'you@university.example.edu'}
+                  placeholder={privileged ? 'you@clinic.example.edu' : 'you@university.example.edu'}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                 />
@@ -422,7 +466,13 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
               </p>
             )}
             <button className="auth-submit" type="submit" disabled={busy}>
-              {signup ? 'Create account' : admin ? 'Sign in to staff workspace' : 'Sign in'}
+              {signup
+                ? 'Create account'
+                : admin
+                  ? 'Sign in to admin dashboard'
+                  : staff
+                    ? 'Sign in to staff workspace'
+                    : 'Sign in'}
               <ArrowRight size={18} />
             </button>
           </form>
@@ -433,17 +483,21 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
               personnel can access your private records.
             </p>
           </div>
-          <p className="auth-switch">
-            {signup
-              ? 'Already part of Campuscare?'
-              : admin
-                ? 'Looking for your own dental care?'
-                : 'New to Campuscare?'}{' '}
-            <button onClick={() => onNavigate(signup || admin ? 'signin' : 'signup')}>
-              {signup || admin ? 'Patient sign in' : 'Create an account'}
-              <ArrowRight size={12} />
-            </button>
-          </p>
+          {privileged ? (
+            <p className="auth-switch">
+              {admin
+                ? 'Administrator authorization is required for this workspace.'
+                : 'Authorized clinic staff access only.'}
+            </p>
+          ) : (
+            <p className="auth-switch">
+              {signup ? 'Already part of Campuscare?' : 'New to Campuscare?'}{' '}
+              <button onClick={() => onNavigate(signup ? 'signin' : 'signup')}>
+                {signup ? 'Patient sign in' : 'Create an account'}
+                <ArrowRight size={12} />
+              </button>
+            </p>
+          )}
         </div>
         <footer className="auth-form-footer">
           <span>

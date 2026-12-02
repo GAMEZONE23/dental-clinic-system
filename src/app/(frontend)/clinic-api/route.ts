@@ -79,6 +79,7 @@ export async function GET() {
     if (!user) return json({ user: null })
 
     const isStaff = user.role === 'staff'
+    const isAdmin = user.role === 'admin'
     const [
       serviceResult,
       slotResult,
@@ -119,7 +120,7 @@ export async function GET() {
             .select('id,ticket,status,arrived_at')
             .order('arrived_at')
             .limit(100),
-      isStaff
+      isAdmin
         ? supabase
             .from('clinic_audit_log')
             .select('*')
@@ -270,6 +271,9 @@ export async function POST(request: Request) {
     const user = await getClinicProfile(supabase)
     if (!user) return json({ error: 'Please sign in to continue.' }, 401)
 
+    if (['intake', 'book', 'cancel'].includes(String(body.action)) && user.role !== 'patient')
+      return json({ error: 'Patient authorization is required.' }, 403)
+
     if (body.action === 'intake') {
       if (
         typeof body.concern !== 'string' ||
@@ -336,9 +340,9 @@ export async function POST(request: Request) {
       return json({ success: true })
     }
 
-    if (user.role !== 'staff') return json({ error: 'Staff authorization is required.' }, 403)
-
     if (body.action === 'review') {
+      if (user.role !== 'staff')
+        return json({ error: 'Clinic staff authorization is required.' }, 403)
       if (
         !isUuid(body.id) ||
         ![
@@ -368,6 +372,8 @@ export async function POST(request: Request) {
     }
 
     if (body.action === 'slot') {
+      if (user.role !== 'admin')
+        return json({ error: 'Administrator authorization is required.' }, 403)
       if (
         typeof body.startsAt !== 'string' ||
         !Number.isFinite(Date.parse(body.startsAt)) ||
