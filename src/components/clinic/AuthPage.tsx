@@ -41,7 +41,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
   const [affiliation, setAffiliation] = useState('Student')
   const [identifier, setIdentifier] = useState('')
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [confirmationEmail, setConfirmationEmail] = useState('')
   const [forgot, setForgot] = useState(false)
   const [policy, setPolicy] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -56,7 +56,6 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
       return
     }
     setError('')
-    setNotice('')
     setBusy(true)
     try {
       const response = await fetch('/clinic-auth', {
@@ -81,10 +80,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
       setPassword('')
       setConfirm('')
       if (result.confirmationRequired) {
-        setNotice(
-          `If an account was created, check ${email} (including spam or junk) for its confirmation email. Confirm your email before signing in.`,
-        )
-        onNavigate('signin')
+        setConfirmationEmail(email)
         return
       }
       onEnter(admin ? 'admin' : 'patient')
@@ -99,6 +95,13 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
     /[A-Z]/.test(password) && /[a-z]/.test(password),
     /[0-9]/.test(password),
   ].filter(Boolean).length
+  const closeDialog = () => {
+    const returnToSignIn = Boolean(confirmationEmail)
+    setForgot(false)
+    setPolicy(null)
+    setConfirmationEmail('')
+    if (returnToSignIn) onNavigate('signin')
+  }
   return (
     <div className={`auth-page ${admin ? 'auth-admin' : ''}`}>
       <aside className="auth-story">
@@ -412,11 +415,6 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
                 {error}
               </p>
             )}
-            {notice && (
-              <p className="auth-notice" role="status">
-                {notice}
-              </p>
-            )}
             {signup && (
               <p className="auth-notice" role="note">
                 After creating your account, check your inbox and spam or junk folder for the
@@ -455,52 +453,43 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
           <button onClick={() => setPolicy('Need a little help?')}>Need help?</button>
         </footer>
       </section>
-      {(forgot || policy) && (
-        <div
-          className="modal-backdrop"
-          onMouseDown={() => {
-            setForgot(false)
-            setPolicy(null)
-          }}
-        >
+      {(forgot || policy || confirmationEmail) && (
+        <div className="modal-backdrop" onMouseDown={closeDialog}>
           <section
             className="modal auth-info-modal"
             role="dialog"
             aria-modal="true"
-            aria-label={policy || 'Password assistance'}
+            aria-label={
+              confirmationEmail
+                ? 'Confirm your email before signing in'
+                : policy || 'Password assistance'
+            }
             onMouseDown={(e) => e.stopPropagation()}
           >
             <div className="section-title">
-              <h2>{policy || 'A little help signing in.'}</h2>
-              <button
-                className="icon-button"
-                aria-label="Close"
-                onClick={() => {
-                  setForgot(false)
-                  setPolicy(null)
-                }}
-              >
+              <h2>
+                {confirmationEmail
+                  ? 'Confirm your email to sign in'
+                  : policy || 'A little help signing in.'}
+              </h2>
+              <button className="icon-button" aria-label="Close" onClick={closeDialog}>
                 <X size={20} />
               </button>
             </div>
             <ShieldCheck size={30} />
             <p>
-              {forgot
-                ? 'Online password recovery is not currently available. Contact clinic reception through university-verified channels for account assistance. Never share your password.'
-                : policy === 'Privacy notice'
-                  ? 'Your account, appointment requests, and symptom intake are stored by the clinic system. Authorized personnel can review information needed for care. Other patients cannot read your private records. Contact clinic reception for access or correction requests.'
-                  : policy === 'Terms of use'
-                    ? 'Appointment requests require clinic confirmation. The intake assistant collects information and is not a diagnostic or emergency service. Clinical priority and treatment decisions require professional review. For urgent medical concerns, seek immediate care.'
-                    : 'For help with real campus services, contact UA-HC clinic reception through university-verified channels. Online intake is not monitored for emergencies. If you need emergency medical attention, do not wait for this app.'}
+              {confirmationEmail
+                ? `If an account was created, check ${confirmationEmail} and its spam or junk folder for the confirmation link. You must confirm your email before you can sign in.`
+                : forgot
+                  ? 'Online password recovery is not currently available. Contact clinic reception through university-verified channels for account assistance. Never share your password.'
+                  : policy === 'Privacy notice'
+                    ? 'Your account, appointment requests, and symptom intake are stored by the clinic system. Authorized personnel can review information needed for care. Other patients cannot read your private records. Contact clinic reception for access or correction requests.'
+                    : policy === 'Terms of use'
+                      ? 'Appointment requests require clinic confirmation. The intake assistant collects information and is not a diagnostic or emergency service. Clinical priority and treatment decisions require professional review. For urgent medical concerns, seek immediate care.'
+                      : 'For help with real campus services, contact UA-HC clinic reception through university-verified channels. Online intake is not monitored for emergencies. If you need emergency medical attention, do not wait for this app.'}
             </p>
-            <button
-              className="primary full"
-              onClick={() => {
-                setForgot(false)
-                setPolicy(null)
-              }}
-            >
-              Got it
+            <button className="primary full" onClick={closeDialog}>
+              {confirmationEmail ? 'Continue to sign in' : 'Got it'}
               <Check size={16} />
             </button>
           </section>
