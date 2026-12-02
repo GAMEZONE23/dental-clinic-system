@@ -419,7 +419,7 @@ export default function ClinicApp() {
     ? [
         { id: 'overview', label: 'Dashboard & queue', icon: LayoutDashboard },
         { id: 'appointments', label: 'Appointments', icon: CalendarDays },
-        { id: 'assistant-chats', label: 'AI chat monitor', icon: Sparkles },
+        { id: 'assistant-chats', label: 'Assistant chat monitor', icon: Sparkles },
         { id: 'availability', label: 'Availability', icon: Clock3 },
         { id: 'audit', label: 'Review activity', icon: ShieldCheck },
         { id: 'staff-accounts', label: 'Staff accounts', icon: Users },
@@ -496,7 +496,7 @@ export default function ClinicApp() {
       setDraft('')
       setSafety(true)
       const urgentReply =
-        'Those symptoms may need urgent in-person care. Do not wait for this chat or an appointment. Call your local emergency service or seek emergency medical care now.'
+        'Those symptoms may need urgent in-person care. Do not wait for this chat or an appointment. Go directly to the University of Antique Hamtic-Campus Dental Clinic in the Admin Building, Guintas, Hamtic, Antique. Call 09159740688 or seek emergency medical care now.'
       setMessages((current) => [
         ...current,
         { from: 'user', text },
@@ -526,7 +526,7 @@ export default function ClinicApp() {
       return
     }
     if (!assistantConsent) {
-      setAssistantError('Please review and accept the AI chat data notice before sending.')
+      setAssistantError('Please review and accept the clinic assistant data notice before sending.')
       return
     }
 
@@ -546,7 +546,7 @@ export default function ClinicApp() {
       })
       const result = await response.json()
       if (!response.ok || typeof result.reply !== 'string')
-        throw new Error(result.error || 'The AI assistant could not respond. Please retry.')
+        throw new Error(result.error || 'The clinic assistant could not respond. Please retry.')
 
       setDraft('')
       setMessages((current) => [
@@ -565,7 +565,7 @@ export default function ClinicApp() {
       setAssistantError(
         error instanceof Error
           ? error.message
-          : 'The AI assistant could not respond. Please retry.',
+          : 'The clinic assistant could not respond. Please retry.',
       )
     } finally {
       setAssistantBusy(false)
@@ -1029,7 +1029,7 @@ export default function ClinicApp() {
                     </span>
                     <div>
                       <h3>CampusCare dental assistant</h3>
-                      <span>AI-powered general information · Google Gemini</span>
+                      <span>Clinic information assistant</span>
                     </div>
                   </div>
                   <div className="chat-safety">
@@ -1088,19 +1088,10 @@ export default function ClinicApp() {
                       }}
                     />
                     <span>
-                      I agree to send my recent chat history (my messages and AI replies, which may
-                      contain health information) to Google Gemini’s free tier; Google may use
-                      free-tier content to improve its products. I also agree that authenticated
-                      clinic staff can view this chat and that it will be stored for up to 90 days,
-                      then deleted automatically. I will not include names, student IDs, or other
-                      identifying details.{' '}
-                      <a
-                        href="https://ai.google.dev/gemini-api/docs/pricing"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        Review Google’s data terms.
-                      </a>
+                      I agree that my recent chat history, which may contain health information, can
+                      be stored in the clinic system and viewed by authenticated clinic staff for up
+                      to 90 days, then deleted automatically. I will not include names, student IDs,
+                      or other identifying details. Messages are not sent to an external AI service.
                     </span>
                   </label>
                   {assistantError && (
@@ -1109,9 +1100,10 @@ export default function ClinicApp() {
                     </p>
                   )}
                   <p className="chat-footer">
-                    AI responses can be inaccurate. A licensed dentist must assess symptoms and make
-                    treatment decisions. Unchecking consent stops future messages from being shared;
-                    already saved transcripts remain until their 90-day deletion date.
+                    Automated replies are limited to clinic information and general dental guidance.
+                    A licensed dentist must assess symptoms and make treatment decisions. Unchecking
+                    consent stops future messages from being saved; already saved transcripts remain
+                    until their 90-day deletion date.
                   </p>
                   {!isStaff && (
                     <div className="mt-4">
@@ -1717,7 +1709,7 @@ export default function ClinicApp() {
             <>
               {heading(
                 'LIVE PATIENT SUPPORT',
-                'AI chat monitor',
+                'Assistant chat monitor',
                 'Review recent patient-assistant conversations. New messages sync while this page is open.',
               )}
               <div className="info-inline mb-4">
