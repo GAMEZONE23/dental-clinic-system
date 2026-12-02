@@ -146,7 +146,7 @@ export default function ClinicApp() {
   const [messages, setMessages] = useState<{ from: string; text: string }[]>([
     {
       from: 'bot',
-      text: 'Hello! I can share general dental information and help you prepare questions for your care team. What would you like to know?',
+      text: 'Hello! I can share general dental information and answer clinic location, schedule, contact, booking, and cancellation questions. How can I help?',
     },
   ])
   const [assistantConversationId, setAssistantConversationId] = useState('')
@@ -310,7 +310,7 @@ export default function ClinicApp() {
       setMessages([
         {
           from: 'bot',
-          text: 'Hello! I can share general dental information and help you prepare questions for your care team. What would you like to know?',
+          text: 'Hello! I can share general dental information and answer clinic location, schedule, contact, booking, and cancellation questions. How can I help?',
         },
       ])
       setAssistantConversationId('')
