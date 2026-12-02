@@ -428,6 +428,15 @@ export default function ClinicApp() {
   const current = data.appointments.find((a) => !['Cancelled', 'Completed'].includes(a.status))
   const ownTicket = data.queue.find((q) => q.ticket === current?.ticket)
   const waiting = data.queue.filter((q) => q.status === 'Waiting').length
+  const upcomingAppointments = data.appointments
+    .filter(
+      (appointment): appointment is Appointment & { slot: Slot } =>
+        typeof appointment.slot === 'object' &&
+        new Date(appointment.slot.startsAt) > new Date() &&
+        !['Cancelled', 'Completed'].includes(appointment.status),
+    )
+    .sort((a, b) => new Date(a.slot.startsAt).getTime() - new Date(b.slot.startsAt).getTime())
+    .slice(0, 5)
   const initials = user.name
     .split(' ')
     .map((n) => n[0])
@@ -1404,9 +1413,7 @@ export default function ClinicApp() {
                 </div>
                 <div className="info-inline">
                   <ShieldCheck size={20} />
-                  <p>
-                    This account will have authorized clinic workspace access after creation.
-                  </p>
+                  <p>This account will have authorized clinic workspace access after creation.</p>
                 </div>
                 <button className="primary" type="submit" disabled={busy}>
                   Create staff account
@@ -1472,49 +1479,183 @@ export default function ClinicApp() {
               </form>
             </>
           )}
-          {isStaff && (page === 'overview' || page === 'appointments') && (
+          {isStaff && page === 'overview' && (
             <>
               {heading(
                 'CLINIC ADMINISTRATION',
-                'A clearer view of today.',
-                'Review visits, confirm arrival, and keep patient care moving.',
+                'Clinic dashboard',
+                'Monitor today’s care, review requests, and manage clinic operations.',
               )}
               <div className="admin-stats">
                 {[
                   [
                     CalendarDays,
                     'Visit requests',
-                    data.appointments.filter((a) => a.status === 'Requested').length,
+                    data.appointments.filter((appointment) => appointment.status === 'Requested')
+                      .length,
                   ],
                   [Users, 'Waiting for care', waiting],
                   [
                     AlertTriangle,
                     'Flagged intakes',
-                    data.intakes.filter((i) => i.reviewFlag).length,
+                    data.intakes.filter((intake) => intake.reviewFlag).length,
                   ],
                   [
                     Stethoscope,
                     'In consultation',
-                    data.queue.filter((q) => q.status === 'In consultation').length,
+                    data.queue.filter((ticket) => ticket.status === 'In consultation').length,
                   ],
-                ].map(([I, l, v]) => {
+                ].map(([I, label, value]) => {
                   const Icon = I as typeof Heart
                   return (
-                    <div className="panel stat-card" key={String(l)}>
+                    <div className="panel stat-card" key={String(label)}>
                       <IconBox>
                         <Icon size={22} />
                       </IconBox>
                       <div>
-                        <span>{String(l)}</span>
-                        <strong>{String(v)}</strong>
+                        <span>{String(label)}</span>
+                        <strong>{String(value)}</strong>
                       </div>
                     </div>
                   )
                 })}
               </div>
+              <div className="dashboard-grid">
+                <div className="main-column grid gap-5">
+                  <section className="panel">
+                    <div className="section-title">
+                      <h2>Upcoming appointments</h2>
+                      <button className="text-link" onClick={() => go('appointments')}>
+                        View all
+                        <ArrowRight size={14} />
+                      </button>
+                    </div>
+                    {upcomingAppointments.map((appointment) => (
+                      <div
+                        className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e6ecdf] py-4"
+                        key={appointment.id}
+                      >
+                        <div>
+                          <strong className="text-xs">
+                            {typeof appointment.patient === 'object'
+                              ? appointment.patient.name
+                              : 'Patient'}
+                          </strong>
+                          <p className="mt-1 text-xs text-[#91a17f]">
+                            {serviceOf(appointment)} · {fmt(appointment.slot.startsAt, true)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <Badge tone={appointment.status === 'Requested' ? 'amber' : 'green'}>
+                            {appointment.status}
+                          </Badge>
+                          <button
+                            className="text-link"
+                            onClick={() => {
+                              setReview(appointment)
+                              setStatus(appointment.status)
+                              setPriority(appointment.priority)
+                              setReason('')
+                            }}
+                          >
+                            Review
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                    {!upcomingAppointments.length && (
+                      <p className="subtle small-text">
+                        No upcoming appointments. Publish an available time to get started.
+                      </p>
+                    )}
+                  </section>
+                  <section className="panel">
+                    <SectionTitle title="Live care queue" />
+                    {data.queue
+                      .filter((ticket) =>
+                        ['Waiting', 'Called', 'In consultation'].includes(ticket.status),
+                      )
+                      .slice(0, 6)
+                      .map((ticket) => (
+                        <div
+                          className="flex items-center justify-between border-b border-[#e6ecdf] py-3"
+                          key={ticket.id}
+                        >
+                          <div>
+                            <strong className="text-xs">{ticket.ticket}</strong>
+                            <p className="mt-1 text-xs text-[#91a17f]">
+                              Arrived {fmt(ticket.arrivedAt)}
+                            </p>
+                          </div>
+                          <Badge tone={ticket.status === 'Waiting' ? 'amber' : 'green'}>
+                            {ticket.status}
+                          </Badge>
+                        </div>
+                      ))}
+                    {!data.queue.some((ticket) =>
+                      ['Waiting', 'Called', 'In consultation'].includes(ticket.status),
+                    ) && (
+                      <p className="subtle small-text">No patients are currently in the queue.</p>
+                    )}
+                  </section>
+                </div>
+                <aside className="right-column grid content-start gap-5">
+                  <section className="panel">
+                    <SectionTitle title="Quick actions" />
+                    <div className="grid gap-3">
+                      <button className="primary full" onClick={() => go('appointments')}>
+                        Review appointments
+                        <ArrowRight size={15} />
+                      </button>
+                      <button className="secondary full" onClick={() => go('availability')}>
+                        <Plus size={15} />
+                        Publish availability
+                      </button>
+                      <button className="secondary full" onClick={() => go('staff-accounts')}>
+                        <Users size={15} />
+                        Manage staff accounts
+                      </button>
+                    </div>
+                  </section>
+                  <section className="panel">
+                    <SectionTitle title="Needs attention" />
+                    <button
+                      className="flex w-full items-center justify-between border-b border-[#e6ecdf] py-3 text-left text-xs"
+                      onClick={() => go('appointments')}
+                    >
+                      <span>Appointment requests</span>
+                      <Badge tone="amber">
+                        {
+                          data.appointments.filter(
+                            (appointment) => appointment.status === 'Requested',
+                          ).length
+                        }
+                      </Badge>
+                    </button>
+                    <button
+                      className="flex w-full items-center justify-between py-3 text-left text-xs"
+                      onClick={() => go('appointments')}
+                    >
+                      <span>Flagged patient intakes</span>
+                      <Badge tone="amber">
+                        {data.intakes.filter((intake) => intake.reviewFlag).length}
+                      </Badge>
+                    </button>
+                  </section>
+                </aside>
+              </div>
+            </>
+          )}
+          {isStaff && page === 'appointments' && (
+            <>
+              {heading(
+                'CLINIC ADMINISTRATION',
+                'Appointments',
+                'Review requests, confirm arrival, and keep patient care moving.',
+              )}
               <section className="panel admin-table-panel">
                 <div className="section-title">
-                  <h2>{page === 'overview' ? 'Patient queue & visit requests' : 'Appointments'}</h2>
+                  <h2>Patient queue & visit requests</h2>
                   <Badge>Authorized staff</Badge>
                 </div>
                 <div className="table-toolbar">
@@ -1524,7 +1665,7 @@ export default function ClinicApp() {
                       placeholder="Search patient or ticket…"
                       aria-label="Search appointments"
                       value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      onChange={(event) => setSearch(event.target.value)}
                     />
                   </div>
                   <button className="secondary small" onClick={() => go('availability')}>
@@ -1546,34 +1687,42 @@ export default function ClinicApp() {
                     </thead>
                     <tbody>
                       {data.appointments
-                        .filter((a) =>
-                          `${typeof a.patient === 'object' ? a.patient.name : ''} ${a.ticket}`
+                        .filter((appointment) =>
+                          `${typeof appointment.patient === 'object' ? appointment.patient.name : ''} ${appointment.ticket}`
                             .toLowerCase()
                             .includes(search.toLowerCase()),
                         )
-                        .map((a) => (
-                          <tr key={a.id}>
+                        .map((appointment) => (
+                          <tr key={appointment.id}>
                             <td>
                               <strong>
-                                {typeof a.patient === 'object' ? a.patient.name : 'Patient'}
+                                {typeof appointment.patient === 'object'
+                                  ? appointment.patient.name
+                                  : 'Patient'}
                               </strong>
-                              <span>{a.ticket}</span>
+                              <span>{appointment.ticket}</span>
                             </td>
-                            <td>{serviceOf(a)}</td>
-                            <td>{typeof a.slot === 'object' ? fmt(a.slot.startsAt) : '—'}</td>
+                            <td>{serviceOf(appointment)}</td>
                             <td>
-                              <Badge tone={a.priority === 'Routine' ? 'neutral' : 'amber'}>
-                                {a.priority}
+                              {typeof appointment.slot === 'object'
+                                ? fmt(appointment.slot.startsAt)
+                                : '—'}
+                            </td>
+                            <td>
+                              <Badge
+                                tone={appointment.priority === 'Routine' ? 'neutral' : 'amber'}
+                              >
+                                {appointment.priority}
                               </Badge>
                             </td>
-                            <td>{a.status}</td>
+                            <td>{appointment.status}</td>
                             <td>
                               <button
                                 className="text-link"
                                 onClick={() => {
-                                  setReview(a)
-                                  setStatus(a.status)
-                                  setPriority(a.priority)
+                                  setReview(appointment)
+                                  setStatus(appointment.status)
+                                  setPriority(appointment.priority)
                                   setReason('')
                                 }}
                               >
