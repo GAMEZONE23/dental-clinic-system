@@ -49,18 +49,30 @@ async function getAccountDirectory(
   const profilesById = new Map(profiles.map((profile) => [profile.id, profile]))
   const accounts = authUsers.map((authUser) => {
     const profile = profilesById.get(authUser.id)
-    if (!profile) throw new Error('An authentication account is missing its clinic profile.')
+    const userMetadata = isRecord(authUser.user_metadata) ? authUser.user_metadata : {}
+    const appMetadata = isRecord(authUser.app_metadata) ? authUser.app_metadata : {}
+    const metadataAffiliation = userMetadata.affiliation
+    const metadataRole = appMetadata.clinic_role
     return {
-      id: profile.id,
-      email: profile.email,
-      name: profile.name,
-      affiliation: profile.affiliation,
-      identifier: profile.identifier,
-      phone: profile.phone,
-      role: profile.role,
-      createdAt: profile.created_at,
+      id: authUser.id,
+      email: profile?.email ?? authUser.email ?? '',
+      name: profile?.name ?? (typeof userMetadata.name === 'string' ? userMetadata.name : ''),
+      affiliation:
+        profile?.affiliation ??
+        (['Student', 'Faculty', 'Staff', 'Clinic Staff'].includes(String(metadataAffiliation))
+          ? String(metadataAffiliation)
+          : 'Student'),
+      identifier:
+        profile?.identifier ??
+        (typeof userMetadata.identifier === 'string' ? userMetadata.identifier : ''),
+      phone: profile?.phone ?? (typeof userMetadata.phone === 'string' ? userMetadata.phone : ''),
+      role:
+        profile?.role ??
+        (metadataRole === 'staff' || metadataRole === 'admin' ? metadataRole : 'patient'),
+      createdAt: profile?.created_at ?? authUser.created_at,
       emailConfirmed: Boolean(authUser.email_confirmed_at),
       removed: Boolean(authUser.deleted_at),
+      profileMissing: !profile,
     }
   })
 
@@ -192,11 +204,30 @@ export async function POST(request: Request) {
         if (account.role === 'admin' && role !== 'admin' && activeAdminCount <= 1)
           return json({ error: 'Promote another administrator before changing this role.' }, 409)
 
-        const { error: profileError } = await admin
-          .from('clinic_profiles')
-          .update({ email, name, affiliation, identifier, phone, role })
-          .eq('id', accountId)
-        if (profileError) throw profileError
+        const profileValues = { email, name, affiliation, identifier, phone, role }
+        if (account.profileMissing) {
+          const metadata = isRecord(authUser.user_metadata) ? authUser.user_metadata : {}
+          if (metadata.consent !== true && metadata.consent !== 'true')
+            return json(
+              {
+                error:
+                  'This account has no recorded clinic consent. Ask the user to register again or remove sign-in access.',
+              },
+              409,
+            )
+          const { error } = await admin.from('clinic_profiles').insert({
+            id: accountId,
+            ...profileValues,
+            consent: true,
+          })
+          if (error) throw error
+        } else {
+          const { error } = await admin
+            .from('clinic_profiles')
+            .update(profileValues)
+            .eq('id', accountId)
+          if (error) throw error
+        }
 
         const { error: authError } = await admin.auth.admin.updateUserById(accountId, {
           email,
@@ -213,17 +244,20 @@ export async function POST(request: Request) {
           },
         })
         if (authError) {
-          const { error: rollbackError } = await admin
-            .from('clinic_profiles')
-            .update({
-              email: account.email,
-              name: account.name,
-              affiliation: account.affiliation,
-              identifier: account.identifier,
-              phone: account.phone,
-              role: account.role,
-            })
-            .eq('id', accountId)
+          const rollbackResult = account.profileMissing
+            ? await admin.from('clinic_profiles').delete().eq('id', accountId)
+            : await admin
+                .from('clinic_profiles')
+                .update({
+                  email: account.email,
+                  name: account.name,
+                  affiliation: account.affiliation,
+                  identifier: account.identifier,
+                  phone: account.phone,
+                  role: account.role,
+                })
+                .eq('id', accountId)
+          const rollbackError = rollbackResult.error
           if (rollbackError) {
             console.error(
               'Clinic account rollback failed:',

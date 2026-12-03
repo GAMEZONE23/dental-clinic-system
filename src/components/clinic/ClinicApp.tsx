@@ -52,6 +52,7 @@ type AdminAccount = {
   createdAt: string
   emailConfirmed: boolean
   removed: boolean
+  profileMissing: boolean
 }
 type Slot = {
   id: string
@@ -1802,6 +1803,9 @@ export default function ClinicApp() {
                               {account.emailConfirmed ? 'Email confirmed' : 'Awaiting confirmation'}
                             </Badge>
                           )}
+                          {account.profileMissing && (
+                            <Badge tone="amber">Clinic profile missing</Badge>
+                          )}
                         </div>
                         <p className="mt-1 break-all text-xs text-[#66745b]">{account.email}</p>
                         <p className="mt-1 text-xs text-[#91a17f]">
@@ -2580,6 +2584,12 @@ export default function ClinicApp() {
           close={() => setEditingAccount(null)}
         >
           <form className="grid gap-4" onSubmit={updateAdminAccount}>
+            {editingAccount.profileMissing && (
+              <p className="auth-error" role="status">
+                This Auth account has no clinic profile. Saving can restore it only when the account
+                has recorded clinic consent.
+              </p>
+            )}
             <label className="field">
               Full name
               <input
