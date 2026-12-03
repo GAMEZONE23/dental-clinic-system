@@ -14,6 +14,7 @@ import {
   Heart,
   LayoutDashboard,
   LogOut,
+  Mail,
   MapPin,
   Menu,
   Plus,
@@ -38,8 +39,26 @@ type Person = {
   identifier: string
   role: 'patient' | 'staff' | 'admin'
 }
-type Service = { id: string; name: string; duration: number }
-type Slot = { id: string; service: Service | string; startsAt: string }
+type Service = { id: string; name: string }
+type Provider = { id: string; name: string }
+type AdminAccount = {
+  id: string
+  email: string
+  name: string
+  affiliation: string
+  identifier: string
+  phone: string
+  role: Person['role']
+  createdAt: string
+  emailConfirmed: boolean
+  removed: boolean
+}
+type Slot = {
+  id: string
+  service: Service | string
+  provider?: Provider | string
+  startsAt: string
+}
 type Intake = { id: string; concern: string; pain: number; symptoms?: string; reviewFlag?: boolean }
 type Appointment = {
   id: string
@@ -51,7 +70,13 @@ type Appointment = {
   priority: string
   reason?: string
 }
-type Ticket = { id: string; ticket: string; status: string; arrivedAt: string }
+type Ticket = {
+  id: string
+  ticket: string
+  appointmentId?: string
+  status: string
+  arrivedAt: string
+}
 type RecordItem = {
   id: string
   title: string
@@ -75,6 +100,7 @@ type AssistantChat = {
 type ClinicData = {
   user: Person | null
   services: Service[]
+  providers: Provider[]
   slots: Slot[]
   appointments: Appointment[]
   queue: Ticket[]
@@ -101,10 +127,28 @@ const fmt = (value: string, full = false) =>
           minute: '2-digit' as const,
         }),
   }).format(new Date(value))
+function clinicDateTimeInputValue(date: Date) {
+  const parts = new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date)
+  const part = (type: string) => parts.find((item) => item.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}T${part('hour')}:${part('minute')}`
+}
 function serviceOf(a: Appointment) {
   return typeof a.slot === 'object' && typeof a.slot.service === 'object'
     ? a.slot.service.name
     : 'Dental visit'
+}
+function providerOf(a: Appointment) {
+  return typeof a.slot === 'object' && typeof a.slot.provider === 'object'
+    ? a.slot.provider.name
+    : 'Clinic doctor'
 }
 function timeOf(a: Appointment) {
   return typeof a.slot === 'object' ? fmt(a.slot.startsAt, true) : 'Contact clinic'
@@ -112,7 +156,7 @@ function timeOf(a: Appointment) {
 const patientNav = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'appointments', label: 'My appointments', icon: CalendarDays },
-  { id: 'queue', label: 'Live queue', icon: Users },
+  { id: 'queue', label: 'Queue', icon: Users },
   { id: 'records', label: 'Health records', icon: ClipboardList },
   { id: 'assistant', label: 'Clinic assistant', icon: Sparkles },
 ]
@@ -123,7 +167,7 @@ const staffNav = [
 ]
 const adminNav = [
   { id: 'overview', label: 'Admin dashboard', icon: LayoutDashboard },
-  { id: 'staff-accounts', label: 'Staff accounts', icon: Users },
+  { id: 'staff-accounts', label: 'User accounts', icon: Users },
   { id: 'availability', label: 'Availability', icon: CalendarDays },
   { id: 'audit', label: 'Review activity', icon: ShieldCheck },
 ]
@@ -152,7 +196,19 @@ export default function ClinicApp() {
   const [staffEmail, setStaffEmail] = useState('')
   const [staffIdentifier, setStaffIdentifier] = useState('')
   const [staffPassword, setStaffPassword] = useState('')
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([])
+  const [accountsLoading, setAccountsLoading] = useState(false)
+  const [accountsError, setAccountsError] = useState('')
+  const [editingAccount, setEditingAccount] = useState<AdminAccount | null>(null)
+  const [accountToRemove, setAccountToRemove] = useState<AdminAccount | null>(null)
+  const [passwordRecovery, setPasswordRecovery] = useState(false)
+  const [passwordRecoveryFailed, setPasswordRecoveryFailed] = useState(false)
+  const [recoveryPassword, setRecoveryPassword] = useState('')
+  const [recoveryPasswordConfirm, setRecoveryPasswordConfirm] = useState('')
+  const [recoveryError, setRecoveryError] = useState('')
   const [slotDate, setSlotDate] = useState('')
+  const [selectedProvider, setSelectedProvider] = useState('')
+  const [providerName, setProviderName] = useState('')
   const [messages, setMessages] = useState<{ from: string; text: string }[]>([
     {
       from: 'bot',
@@ -191,6 +247,21 @@ export default function ClinicApp() {
       setLoading(false)
     }
   }, [])
+  const reloadAdminAccounts = useCallback(async () => {
+    setAccountsLoading(true)
+    setAccountsError('')
+    try {
+      const response = await fetch('/clinic-auth', { cache: 'no-store' })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Unable to load accounts.')
+      if (!Array.isArray(result.accounts)) throw new Error('The account list response was invalid.')
+      setAdminAccounts(result.accounts)
+    } catch (e) {
+      setAccountsError(e instanceof Error ? e.message : 'Unable to load accounts. Please retry.')
+    } finally {
+      setAccountsLoading(false)
+    }
+  }, [])
   const reloadAssistantChats = useCallback(async () => {
     setAssistantChatsLoading(true)
     try {
@@ -210,6 +281,21 @@ export default function ClinicApp() {
   useEffect(() => {
     void reload()
   }, [reload])
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const recoveryState = url.searchParams.get('password_recovery')
+    if (!recoveryState) return
+    setPasswordRecovery(true)
+    if (recoveryState === 'failed') {
+      setPasswordRecoveryFailed(true)
+      setRecoveryError(
+        'This password-reset link is invalid or expired. Ask the administrator to send another.',
+      )
+    }
+  }, [])
+  useEffect(() => {
+    if (data?.user?.role === 'admin' && page === 'staff-accounts') void reloadAdminAccounts()
+  }, [data?.user?.id, data?.user?.role, page, reloadAdminAccounts])
   useEffect(() => {
     if (!data?.user) return
 
@@ -271,6 +357,47 @@ export default function ClinicApp() {
       setBusy(false)
     }
   }
+  const advanceQueue = async (completedTicket?: Ticket) => {
+    const appointmentId = completedTicket
+      ? (completedTicket.appointmentId ??
+        data?.appointments.find((item) => item.ticket === completedTicket.ticket)?.id)
+      : null
+    if (completedTicket && !appointmentId) {
+      notify('This queue has changed. Refresh and try again.')
+      return
+    }
+
+    const result = await mutate({
+      action: 'advance_queue',
+      completedAppointmentId: appointmentId,
+    })
+    if (!result) return
+
+    const completedMessage =
+      typeof result.completedTicket === 'string' ? `${result.completedTicket} completed.` : ''
+    const calledMessage =
+      typeof result.calledTicket === 'string'
+        ? `${result.calledTicket} is up next.`
+        : 'No patients are waiting.'
+    notify([completedMessage, calledMessage].filter(Boolean).join(' '))
+  }
+  const startQueueVisit = async (ticket: Ticket) => {
+    const appointment = ticket.appointmentId
+      ? data?.appointments.find((item) => item.id === ticket.appointmentId)
+      : data?.appointments.find((item) => item.ticket === ticket.ticket)
+    if (!appointment) {
+      notify('This queue has changed. Refresh and try again.')
+      return
+    }
+    const result = await mutate({
+      action: 'review',
+      id: appointment.id,
+      status: 'In consultation',
+      priority: appointment.priority,
+      reason: 'Visit started from the clinic queue.',
+    })
+    if (result) notify(`${ticket.ticket} visit started.`)
+  }
   const createStaffAccount = async (event: FormEvent) => {
     event.preventDefault()
     setBusy(true)
@@ -298,6 +425,89 @@ export default function ClinicApp() {
     } finally {
       setBusy(false)
     }
+  }
+  const runAdminAccountAction = async (body: object, successMessage: string) => {
+    setBusy(true)
+    try {
+      const response = await fetch('/clinic-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Unable to complete this account action.')
+      await reloadAdminAccounts()
+      notify(successMessage)
+      return true
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Unable to complete this account action.')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+  const updateAdminAccount = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!editingAccount) return
+    const updated = await runAdminAccountAction(
+      {
+        action: 'update_account',
+        accountId: editingAccount.id,
+        email: editingAccount.email,
+        name: editingAccount.name,
+        affiliation: editingAccount.affiliation,
+        identifier: editingAccount.identifier,
+        phone: editingAccount.phone,
+        role: editingAccount.role,
+      },
+      'Account updated.',
+    )
+    if (updated) setEditingAccount(null)
+  }
+  const updateRecoveredPassword = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    setRecoveryError('')
+    if (recoveryPassword.length < 8 || recoveryPassword.length > 128) {
+      setRecoveryError('Choose a password between 8 and 128 characters.')
+      return
+    }
+    if (recoveryPassword !== recoveryPasswordConfirm) {
+      setRecoveryError('The passwords do not match.')
+      return
+    }
+
+    setBusy(true)
+    try {
+      const response = await fetch('/clinic-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update_password', password: recoveryPassword }),
+      })
+      const result = await response.json()
+      if (!response.ok) throw new Error(result.error || 'Unable to update the password.')
+      setPasswordRecovery(false)
+      setPasswordRecoveryFailed(false)
+      setRecoveryPassword('')
+      setRecoveryPasswordConfirm('')
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      if (data?.user) notify('Your password has been updated.')
+      else setAuth('signin')
+    } catch (error) {
+      setRecoveryError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to update the password. Request a new link.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+  const leavePasswordRecovery = () => {
+    setPasswordRecovery(false)
+    setPasswordRecoveryFailed(false)
+    setRecoveryError('')
+    window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+    setAuth('signin')
   }
   const go = (p: string) => {
     setPage(p)
@@ -357,6 +567,64 @@ export default function ClinicApp() {
         </div>
       </div>
     )
+  if (passwordRecovery)
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#f6f8f7] p-6">
+        <section className="panel w-full max-w-lg">
+          <div className="mb-5 flex items-center gap-3 text-[#6e8861]">
+            <ShieldCheck size={26} />
+            <span className="eyebrow">ACCOUNT SECURITY</span>
+          </div>
+          <h1 className="text-2xl font-semibold text-[#203f37]">Set a new password</h1>
+          <p className="subtle small-text mt-3">
+            Choose a password you have not used here before. Your administrator will not see it.
+          </p>
+          {passwordRecoveryFailed ? (
+            <p className="auth-error mt-5" role="alert">
+              {recoveryError}
+            </p>
+          ) : (
+            <form className="mt-6 grid gap-4" onSubmit={updateRecoveredPassword}>
+              <label className="field">
+                New password
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={recoveryPassword}
+                  onChange={(event) => setRecoveryPassword(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                Confirm new password
+                <input
+                  required
+                  type="password"
+                  minLength={8}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={recoveryPasswordConfirm}
+                  onChange={(event) => setRecoveryPasswordConfirm(event.target.value)}
+                />
+              </label>
+              {recoveryError && (
+                <p className="auth-error" role="alert">
+                  {recoveryError}
+                </p>
+              )}
+              <button className="primary full" disabled={busy}>
+                {busy ? 'Updating password…' : 'Update password'}
+              </button>
+            </form>
+          )}
+          <button className="secondary full mt-3" onClick={leavePasswordRecovery}>
+            Back to sign in
+          </button>
+        </section>
+      </main>
+    )
   if (auth)
     return (
       <AuthPage
@@ -403,7 +671,7 @@ export default function ClinicApp() {
               <br />
               <em>Your brighter smile.</em>
             </h1>
-            <p>Appointments, symptom intake, and live queue updates in one thoughtful space.</p>
+            <p>Appointments, symptom intake, and queue status updates in one thoughtful space.</p>
             <div className="flex flex-wrap gap-3">
               <button className="primary" onClick={() => setAuth('signin')}>
                 Sign in
@@ -424,6 +692,9 @@ export default function ClinicApp() {
       </div>
     )
   const user = data.user
+  const minimumSlotDateTime = clinicDateTimeInputValue(new Date())
+  const selectedServiceName =
+    data.services.find((item) => item.id === service)?.name.toLowerCase() ?? ''
   const isStaff = user.role === 'staff'
   const isAdmin = user.role === 'admin'
   const isPatient = user.role === 'patient'
@@ -431,6 +702,9 @@ export default function ClinicApp() {
   const current = data.appointments.find((a) => !['Cancelled', 'Completed'].includes(a.status))
   const ownTicket = data.queue.find((q) => q.ticket === current?.ticket)
   const waiting = data.queue.filter((q) => q.status === 'Waiting').length
+  const queueInConsultation = data.queue.find((ticket) => ticket.status === 'In consultation')
+  const queueCalled = data.queue.find((ticket) => ticket.status === 'Called')
+  const queueWaiting = data.queue.find((ticket) => ticket.status === 'Waiting')
   const upcomingAppointments = data.appointments
     .filter(
       (appointment): appointment is Appointment & { slot: Slot } =>
@@ -474,6 +748,10 @@ export default function ClinicApp() {
         <span>
           <CalendarDays size={16} />
           {timeOf(a)}
+        </span>
+        <span>
+          <Stethoscope size={16} />
+          {providerOf(a)}
         </span>
       </div>
       <div className="appointment-bottom">
@@ -566,6 +844,14 @@ export default function ClinicApp() {
         { from: 'user', text },
         { from: 'bot', text: result.reply },
       ])
+      if (result.action === 'start_booking') {
+        const requestedService = data?.services.find((item) =>
+          result.bookingService ? item.name.toLowerCase().includes(result.bookingService) : false,
+        )
+        setAssistantBookingService(requestedService?.id ?? '')
+        setAssistantBookingSlot('')
+        setAssistantBookingOpen(true)
+      }
       if (step === 0) setConcern(text)
       if (step === 1) {
         const value = Number(text)
@@ -904,7 +1190,7 @@ export default function ClinicApp() {
                       </p>
                     </div>
                     <button className="secondary full" onClick={() => go('queue')}>
-                      View live queue
+                      View queue
                       <ArrowRight size={16} />
                     </button>
                   </section>
@@ -933,7 +1219,7 @@ export default function ClinicApp() {
               {heading(
                 'MAKE TIME FOR YOUR SMILE',
                 'My appointments',
-                'Request a clinic-published time. Your dental team will confirm your visit.',
+                'Oral Extraction: Monday–Thursday, 8:30–11:30 AM, limited to five patients per day. Oral Consultation: Monday–Thursday, 8:00 AM–12:00 PM and 1:00–5:00 PM. Friday consultations are for Staff and Faculty only. The clinic is closed for lunch from 12:00–1:00 PM.',
               )}
               <div className="booking-layout">
                 <section className="panel booking-panel">
@@ -950,7 +1236,7 @@ export default function ClinicApp() {
                       <option value="">Select a dental service</option>
                       {data.services.map((s) => (
                         <option key={s.id} value={s.id}>
-                          {s.name} · {s.duration} min
+                          {s.name}
                         </option>
                       ))}
                     </select>
@@ -973,7 +1259,9 @@ export default function ClinicApp() {
                             {typeof s.service === 'object' ? s.service.name : 'Dental appointment'}
                           </strong>
                           <span className="mt-2 block text-[#91a17f]">
-                            {fmt(s.startsAt, true)} · Philippine time
+                            {fmt(s.startsAt, true)} · with{' '}
+                            {typeof s.provider === 'object' ? s.provider.name : 'clinic doctor'} ·
+                            Philippine time
                           </span>
                         </button>
                       ))}
@@ -985,10 +1273,10 @@ export default function ClinicApp() {
                   ).length && (
                     <div className="empty-state">
                       <CalendarDays size={32} className="mx-auto mb-4" />
-                      <h3>No available times published yet.</h3>
+                      <h3>No available times at the moment.</h3>
                       <p className="mt-3">
-                        Please contact clinic reception or check back later. We’ll only show actual
-                        availability published by the care team.
+                        Please contact clinic reception or check back later. Oral Extraction dates
+                        stop accepting requests after five patients have booked.
                       </p>
                     </div>
                   )}
@@ -1054,16 +1342,30 @@ export default function ClinicApp() {
                     </span>
                     <div>
                       <h3>CampusCare dental assistant</h3>
-                      <span>Clinic information assistant</span>
+                      <span>General dental guidance · Not a diagnosis</span>
                     </div>
+                    <span className="chat-assistant-tag">
+                      <ShieldCheck size={14} />
+                      Clinic guide
+                    </span>
                   </div>
                   <div className="chat-safety">
                     <ShieldCheck size={15} />
-                    Not a diagnosis or emergency service. Staff may not see a message immediately.
+                    For general guidance only. This chat is not monitored for emergencies.
                   </div>
-                  <div className="chat-messages" aria-live="polite">
+                  <div
+                    className="chat-messages"
+                    role="log"
+                    aria-live="polite"
+                    aria-label="Chat messages"
+                  >
                     {messages.map((m, i) => (
                       <div className={`message ${m.from}`} key={i}>
+                        {m.from === 'bot' && (
+                          <span className="message-icon" aria-hidden="true">
+                            <Sparkles size={14} />
+                          </span>
+                        )}
                         <div>
                           <p>{m.text}</p>
                           <small>{m.from === 'bot' ? 'Clinic assistant' : 'You'}</small>
@@ -1082,27 +1384,20 @@ export default function ClinicApp() {
                       </div>
                     )}
                   </div>
-                  <form className="chat-compose" onSubmit={send}>
-                    <input
-                      aria-label="Your response"
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      placeholder="Ask a general dental question…"
-                      maxLength={2000}
-                      disabled={assistantBusy || safety}
-                    />
-                    <button
-                      className="primary icon-button"
-                      aria-label="Send response"
-                      disabled={!draft.trim() || assistantBusy || safety}
-                    >
-                      {assistantBusy ? (
-                        <RefreshCw size={18} className="animate-spin" />
-                      ) : (
-                        <Send size={18} />
-                      )}
-                    </button>
-                  </form>
+                  {messages.length === 1 && (
+                    <div className="chat-suggestions" aria-label="Suggested questions">
+                      <span>Try asking</span>
+                      {[
+                        'What are the clinic hours?',
+                        'How do I request an appointment?',
+                        'What should I expect at my first visit?',
+                      ].map((prompt) => (
+                        <button key={prompt} type="button" onClick={() => setDraft(prompt)}>
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <label className="chat-consent">
                     <input
                       type="checkbox"
@@ -1113,22 +1408,51 @@ export default function ClinicApp() {
                       }}
                     />
                     <span>
-                      I agree that my recent chat history, which may contain health information, can
-                      be stored in the clinic system and viewed by authenticated clinic staff for up
-                      to 90 days, then deleted automatically. I will not include names, student IDs,
-                      or other identifying details. Messages are not sent to an external AI service.
+                      <strong>Chat privacy</strong>
+                      I agree that chat history, which may contain health information, can be stored
+                      in the clinic system and viewed by authenticated clinic staff for up to 90
+                      days, then deleted automatically. For general AI replies, my message and
+                      recent chat context are sent from the clinic app server to its configured
+                      self-hosted Llama model. I will not include names, student IDs, or other
+                      identifying details. The assistant does not diagnose or prescribe treatment.
                     </span>
                   </label>
+                  <form className="chat-compose" onSubmit={send}>
+                    <input
+                      aria-label="Your response"
+                      value={draft}
+                      onChange={(e) => setDraft(e.target.value)}
+                      placeholder={
+                        assistantConsent
+                          ? 'Ask about dental care or clinic services…'
+                          : 'Accept the privacy notice above to start chatting'
+                      }
+                      maxLength={2000}
+                      disabled={assistantBusy || safety || !assistantConsent}
+                    />
+                    <button
+                      className="primary icon-button"
+                      aria-label="Send response"
+                      disabled={!draft.trim() || assistantBusy || safety || !assistantConsent}
+                    >
+                      {assistantBusy ? (
+                        <RefreshCw size={18} className="animate-spin" />
+                      ) : (
+                        <Send size={18} />
+                      )}
+                    </button>
+                  </form>
                   {assistantError && (
                     <p className="chat-error" role="alert">
                       {assistantError}
                     </p>
                   )}
                   <p className="chat-footer">
-                    Automated replies are limited to clinic information and general dental guidance.
-                    A licensed dentist must assess symptoms and make treatment decisions. Unchecking
-                    consent stops future messages from being saved; already saved transcripts remain
-                    until their 90-day deletion date.
+                    The assistant provides clinic information and general dental guidance, and can
+                    open appointment requests. Requests are not confirmed until clinic staff review
+                    them. A licensed dentist must assess symptoms and make treatment decisions.
+                    Unchecking consent stops future messages from being saved; already saved
+                    transcripts remain until their 90-day deletion date.
                   </p>
                   {isPatient && (
                     <div className="mt-4">
@@ -1147,7 +1471,8 @@ export default function ClinicApp() {
                           <SectionTitle title="Appointment request" />
                           <p className="subtle small-text">
                             Choose a published service and time, then submit your request. The
-                            clinic will review it; this does not confirm an appointment.
+                            clinic will review it; this does not confirm an appointment. Oral
+                            Extraction is limited to five patients per day.
                           </p>
                           <label className="field">
                             Service
@@ -1161,7 +1486,7 @@ export default function ClinicApp() {
                               <option value="">Select a dental service</option>
                               {data?.services.map((item) => (
                                 <option key={item.id} value={item.id}>
-                                  {item.name} · {item.duration} min
+                                  {item.name}
                                 </option>
                               ))}
                             </select>
@@ -1183,7 +1508,11 @@ export default function ClinicApp() {
                                       : 'Dental appointment'}
                                   </strong>
                                   <span className="mt-2 block text-[#91a17f]">
-                                    {fmt(slot.startsAt, true)} · Philippine time
+                                    {fmt(slot.startsAt, true)} · with{' '}
+                                    {typeof slot.provider === 'object'
+                                      ? slot.provider.name
+                                      : 'clinic doctor'}{' '}
+                                    · Philippine time
                                   </span>
                                 </button>
                               ))}
@@ -1264,9 +1593,9 @@ export default function ClinicApp() {
           {isPatient && page === 'queue' && (
             <>
               {heading(
-                'LESS GUESSING. MORE PEACE OF MIND.',
-                'Your place in care.',
-                'Follow actual clinic updates without seeing other patients’ private information.',
+                'YOUR CLINIC VISIT',
+                'Queue',
+                'Check your ticket status and follow updates from clinic staff.',
               )}
               <div className="queue-layout">
                 <section className="panel personal-queue">
@@ -1279,46 +1608,41 @@ export default function ClinicApp() {
                       <span>Your ticket</span>
                       <strong className="!text-3xl">{current?.ticket || '—'}</strong>
                     </div>
-                    <Clock3 size={27} />
+                    <Users size={27} />
                   </div>
                   <div className="queue-explanation">
                     <ShieldCheck size={21} />
                     <div>
                       <strong>
                         {ownTicket?.status === 'Called'
-                          ? 'Your care team is ready for you.'
+                          ? 'It’s your turn.'
                           : ownTicket
-                            ? 'You’re checked in.'
+                            ? ownTicket.status === 'In consultation'
+                              ? 'Your visit is in progress.'
+                              : 'You’re checked in.'
                             : 'Please check in at reception.'}
                       </strong>
                       <p>
                         {ownTicket?.status === 'Called'
-                          ? 'Please proceed to the dental clinic reception.'
-                          : 'Staff verify your arrival before adding you to the active queue. Urgent cases may be seen sooner.'}
+                          ? 'Please proceed to the dental clinic reception or the area staff direct you to.'
+                          : ownTicket?.status === 'In consultation'
+                            ? 'A clinic team member is currently assisting you.'
+                            : 'Staff verify your arrival and manually update your ticket as care progresses.'}
                       </p>
                     </div>
                   </div>
                   <p className="text-xs leading-6 text-[#8c9b81]">
                     {ownTicket
-                      ? `${data.queue.findIndex((q) => q.id === ownTicket.id) + 1} in the current serving order. Clinical reviews can change this order.`
-                      : 'Your ticket will appear in the live queue after reception checks you in.'}
+                      ? 'Queue order is managed by clinic staff and may change based on clinical priority.'
+                      : 'Your ticket will appear here after reception checks you in.'}
                   </p>
-                  <div className="info-inline">
-                    <Clock3 size={17} />
-                    <p>
-                      Wait-time estimates are not yet available. Ask reception for the latest
-                      estimate; we won’t display an invented countdown.
-                    </p>
-                  </div>
                   <button className="secondary" onClick={() => go('assistant')}>
                     My symptoms have changed
                   </button>
-                  <span className="last-updated">
-                    Last synced {fmt(data.updatedAt)} · Refreshes every 5 seconds
-                  </span>
+                  <span className="last-updated">Last synced {fmt(data.updatedAt)}</span>
                 </section>
                 <section className="panel clinic-board">
-                  <SectionTitle title="Today’s active queue" />
+                  <SectionTitle title="Today’s queue" />
                   <div className="board-list">
                     {data.queue.map((q) => (
                       <div key={q.id}>
@@ -1331,7 +1655,7 @@ export default function ClinicApp() {
                     ))}
                     {!data.queue.length && (
                       <p className="subtle small-text">
-                        No patients are currently in the active queue.
+                        No patients are currently waiting for care.
                       </p>
                     )}
                   </div>
@@ -1377,9 +1701,9 @@ export default function ClinicApp() {
           {isAdmin && page === 'staff-accounts' && (
             <>
               {heading(
-                'AUTHORIZED STAFF MANAGEMENT',
-                'Create clinic staff account',
-                'Create credentials for authorized clinic personnel only.',
+                'ACCOUNT ADMINISTRATION',
+                'Manage all accounts',
+                'Create staff accounts, edit account details and roles, send password-reset emails, or remove sign-in access while preserving clinic records.',
               )}
               <form className="panel max-w-3xl" onSubmit={createStaffAccount}>
                 <SectionTitle title="Staff account details" />
@@ -1436,6 +1760,91 @@ export default function ClinicApp() {
                   <Plus size={16} />
                 </button>
               </form>
+              <section className="panel mt-6">
+                <div className="section-title">
+                  <h2>All accounts</h2>
+                  <button
+                    className="text-link"
+                    onClick={() => void reloadAdminAccounts()}
+                    disabled={accountsLoading}
+                  >
+                    {accountsLoading ? 'Refreshing…' : 'Refresh'}
+                    <RefreshCw size={14} />
+                  </button>
+                </div>
+                <p className="subtle small-text mb-4">
+                  Password resets are sent to the account email. Removed accounts cannot sign in;
+                  their clinic history is retained.
+                </p>
+                {accountsError && (
+                  <p className="auth-error mb-4" role="alert">
+                    {accountsError}
+                  </p>
+                )}
+                {accountsLoading && !adminAccounts.length ? (
+                  <p className="subtle small-text">Loading accounts…</p>
+                ) : (
+                  adminAccounts.map((account) => (
+                    <div
+                      className="flex flex-col gap-3 border-b border-[#e6ecdf] py-4 md:flex-row md:items-center md:justify-between"
+                      key={account.id}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong className="text-sm">{account.name || 'Unnamed account'}</strong>
+                          <Badge tone={account.role === 'admin' ? 'green' : 'amber'}>
+                            {account.role}
+                          </Badge>
+                          {account.removed ? (
+                            <Badge tone="amber">Access removed</Badge>
+                          ) : (
+                            <Badge tone={account.emailConfirmed ? 'green' : 'amber'}>
+                              {account.emailConfirmed ? 'Email confirmed' : 'Awaiting confirmation'}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="mt-1 break-all text-xs text-[#66745b]">{account.email}</p>
+                        <p className="mt-1 text-xs text-[#91a17f]">
+                          {account.affiliation} · ID {account.identifier || 'Not provided'}
+                          {account.phone ? ` · ${account.phone}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          className="secondary small"
+                          disabled={busy || account.removed}
+                          onClick={() => setEditingAccount({ ...account })}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          className="secondary small"
+                          disabled={busy || account.removed || !account.emailConfirmed}
+                          onClick={() =>
+                            void runAdminAccountAction(
+                              { action: 'send_password_reset', accountId: account.id },
+                              `Password reset email sent to ${account.email}.`,
+                            )
+                          }
+                        >
+                          Send reset email
+                          <Mail size={14} />
+                        </button>
+                        <button
+                          className="secondary small"
+                          disabled={busy || account.removed || account.id === user.id}
+                          onClick={() => setAccountToRemove(account)}
+                        >
+                          Remove access
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+                {!accountsLoading && !accountsError && !adminAccounts.length && (
+                  <p className="subtle small-text">No accounts have been created yet.</p>
+                )}
+              </section>
             </>
           )}
           {page === 'profile' && (
@@ -1549,7 +1958,7 @@ export default function ClinicApp() {
                     <SectionTitle title="Administration" />
                     <div className="grid gap-3">
                       <button className="primary full" onClick={() => go('staff-accounts')}>
-                        Manage staff accounts
+                        Manage user accounts
                         <Users size={15} />
                       </button>
                       <button className="secondary full" onClick={() => go('availability')}>
@@ -1665,7 +2074,50 @@ export default function ClinicApp() {
                     )}
                   </section>
                   <section className="panel">
-                    <SectionTitle title="Live care queue" />
+                    <div className="section-title">
+                      <h2>Queue</h2>
+                      <Badge>Manual control</Badge>
+                    </div>
+                    <p className="subtle small-text">
+                      Staff call and complete visits manually. Queue positions do not include
+                      estimated wait times.
+                    </p>
+                    <div className="queue-staff-action">
+                      {queueInConsultation ? (
+                        <button
+                          className="primary full"
+                          disabled={busy}
+                          onClick={() => void advanceQueue(queueInConsultation)}
+                        >
+                          <Check size={16} />
+                          {queueCalled
+                            ? `Complete ${queueInConsultation.ticket} · ${queueCalled.ticket} already called`
+                            : queueWaiting
+                              ? `Complete ${queueInConsultation.ticket} & call next`
+                              : `Complete ${queueInConsultation.ticket}`}
+                        </button>
+                      ) : queueCalled ? (
+                        <button
+                          className="primary full"
+                          disabled={busy}
+                          onClick={() => void startQueueVisit(queueCalled)}
+                        >
+                          <Stethoscope size={16} />
+                          Start visit · {queueCalled.ticket}
+                        </button>
+                      ) : queueWaiting ? (
+                        <button
+                          className="primary full"
+                          disabled={busy}
+                          onClick={() => void advanceQueue()}
+                        >
+                          <ArrowRight size={16} />
+                          Call next · {queueWaiting.ticket}
+                        </button>
+                      ) : (
+                        <p className="subtle small-text">No patients are waiting for care.</p>
+                      )}
+                    </div>
                     {data.queue
                       .filter((ticket) =>
                         ['Waiting', 'Called', 'In consultation'].includes(ticket.status),
@@ -1861,6 +2313,7 @@ export default function ClinicApp() {
                     const r = await mutate({
                       action: 'slot',
                       service,
+                      provider: selectedProvider,
                       startsAt: `${slotDate}:00+08:00`,
                     })
                     if (r) {
@@ -1882,33 +2335,102 @@ export default function ClinicApp() {
                     </select>
                   </label>
                   <label className="field">
+                    Doctor
+                    <select
+                      required
+                      value={selectedProvider}
+                      onChange={(e) => setSelectedProvider(e.target.value)}
+                    >
+                      <option value="">Choose an available doctor</option>
+                      {data.providers.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
                     Date & time · Philippine Standard Time
                     <input
                       required
                       type="datetime-local"
+                      min={minimumSlotDateTime}
+                      step={60}
                       value={slotDate}
                       onChange={(e) => setSlotDate(e.target.value)}
                     />
                   </label>
-                  <button className="primary" disabled={busy}>
+                  <p className="subtle small-text">
+                    {selectedServiceName.includes('extraction')
+                      ? 'Oral Extraction: Monday-Thursday, 8:30-11:30 AM; maximum five bookings per day.'
+                      : selectedServiceName.includes('consultation')
+                        ? 'Oral Consultation: Monday-Friday, 8 AM-12 PM and 1-5 PM. Friday is reserved for Staff and Faculty.'
+                        : 'Oral Extraction: Monday-Thursday, 8:30-11:30 AM. Oral Consultation: Monday-Friday, 8 AM-12 PM and 1-5 PM.'}{' '}
+                    The clinic is closed for lunch from 12-1 PM. Choose a future time.
+                  </p>
+                  <button className="primary" disabled={busy || !data.providers.length}>
                     Publish availability
                     <Plus size={16} />
                   </button>
                 </form>
-                <section className="panel">
-                  <SectionTitle title="Upcoming availability" />
-                  {data.slots.map((s) => (
-                    <div className="border-b border-[#e6ecdf] py-4 text-xs" key={s.id}>
-                      <strong>
-                        {typeof s.service === 'object' ? s.service.name : 'Dental visit'}
-                      </strong>
-                      <p className="mt-2 text-[#91a17f]">{fmt(s.startsAt, true)}</p>
+                <aside className="grid content-start gap-5">
+                  <section className="panel">
+                    <SectionTitle title="Available doctors" />
+                    <form
+                      className="grid gap-3"
+                      onSubmit={async (e) => {
+                        e.preventDefault()
+                        const r = await mutate({ action: 'provider', name: providerName })
+                        if (r) {
+                          setProviderName('')
+                          notify('Doctor added to the available list.')
+                        }
+                      }}
+                    >
+                      <label className="field">
+                        Doctor name
+                        <input
+                          required
+                          maxLength={120}
+                          value={providerName}
+                          onChange={(e) => setProviderName(e.target.value)}
+                        />
+                      </label>
+                      <button className="secondary" disabled={busy}>
+                        Add doctor
+                        <Plus size={15} />
+                      </button>
+                    </form>
+                    <div className="mt-4 grid gap-2">
+                      {data.providers.map((provider) => (
+                        <p className="text-xs text-[#66745b]" key={provider.id}>
+                          <Stethoscope size={14} className="mr-2 inline" />
+                          {provider.name}
+                        </p>
+                      ))}
+                      {!data.providers.length && (
+                        <p className="subtle small-text">No doctors have been added.</p>
+                      )}
                     </div>
-                  ))}
-                  {!data.slots.length && (
-                    <p className="subtle small-text">No published times yet.</p>
-                  )}
-                </section>
+                  </section>
+                  <section className="panel">
+                    <SectionTitle title="Upcoming availability" />
+                    {data.slots.map((s) => (
+                      <div className="border-b border-[#e6ecdf] py-4 text-xs" key={s.id}>
+                        <strong>
+                          {typeof s.service === 'object' ? s.service.name : 'Dental visit'}
+                        </strong>
+                        <p className="mt-2 text-[#91a17f]">
+                          {typeof s.provider === 'object' ? s.provider.name : 'Clinic doctor'} ·{' '}
+                          {fmt(s.startsAt, true)}
+                        </p>
+                      </div>
+                    ))}
+                    {!data.slots.length && (
+                      <p className="subtle small-text">No published times yet.</p>
+                    )}
+                  </section>
+                </aside>
               </div>
             </>
           )}
@@ -2051,6 +2573,135 @@ export default function ClinicApp() {
             <X size={16} />
           </button>
         </div>
+      )}
+      {editingAccount && (
+        <Modal
+          title={`Edit account · ${editingAccount.name}`}
+          close={() => setEditingAccount(null)}
+        >
+          <form className="grid gap-4" onSubmit={updateAdminAccount}>
+            <label className="field">
+              Full name
+              <input
+                required
+                maxLength={120}
+                value={editingAccount.name}
+                onChange={(event) =>
+                  setEditingAccount({ ...editingAccount, name: event.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              Email
+              <input
+                required
+                type="email"
+                maxLength={254}
+                value={editingAccount.email}
+                onChange={(event) =>
+                  setEditingAccount({ ...editingAccount, email: event.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              Affiliation
+              <select
+                required
+                value={editingAccount.affiliation}
+                onChange={(event) =>
+                  setEditingAccount({ ...editingAccount, affiliation: event.target.value })
+                }
+              >
+                {['Student', 'Faculty', 'Staff', 'Clinic Staff'].map((affiliation) => (
+                  <option key={affiliation} value={affiliation}>
+                    {affiliation}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              University or employee ID
+              <input
+                required
+                maxLength={80}
+                value={editingAccount.identifier}
+                onChange={(event) =>
+                  setEditingAccount({ ...editingAccount, identifier: event.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              Phone
+              <input
+                maxLength={30}
+                value={editingAccount.phone}
+                onChange={(event) =>
+                  setEditingAccount({ ...editingAccount, phone: event.target.value })
+                }
+              />
+            </label>
+            <label className="field">
+              Account role
+              <select
+                required
+                value={editingAccount.role}
+                onChange={(event) =>
+                  setEditingAccount({
+                    ...editingAccount,
+                    role: event.target.value as AdminAccount['role'],
+                  })
+                }
+              >
+                <option value="patient">Patient</option>
+                <option value="staff">Clinic staff</option>
+                <option value="admin">Administrator</option>
+              </select>
+            </label>
+            <p className="subtle small-text">
+              Changing an email takes effect immediately. Verify the new address before saving.
+            </p>
+            <div className="flex flex-wrap justify-end gap-3">
+              <button
+                className="secondary"
+                type="button"
+                disabled={busy}
+                onClick={() => setEditingAccount(null)}
+              >
+                Cancel
+              </button>
+              <button className="primary" disabled={busy}>
+                Save account
+                <Check size={16} />
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {accountToRemove && (
+        <Modal title="Remove account access?" close={() => setAccountToRemove(null)}>
+          <p className="subtle small-text">
+            {accountToRemove.name} will no longer be able to sign in. Existing appointments and
+            clinic records will be retained.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-end gap-3">
+            <button className="secondary" disabled={busy} onClick={() => setAccountToRemove(null)}>
+              Cancel
+            </button>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={async () => {
+                const removed = await runAdminAccountAction(
+                  { action: 'remove_account', accountId: accountToRemove.id },
+                  'Account sign-in access removed. Clinic records were retained.',
+                )
+                if (removed) setAccountToRemove(null)
+              }}
+            >
+              Remove access
+            </button>
+          </div>
+        </Modal>
       )}
       {review && isStaff && (
         <Modal title={`Review · ${review.ticket}`} close={() => setReview(null)}>

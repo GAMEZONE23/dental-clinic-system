@@ -8,6 +8,7 @@ import {
 import { isSameOriginRequest } from '@/lib/request-security'
 
 type ServiceRow = Database['public']['Tables']['clinic_services']['Row']
+type ProviderRow = Database['public']['Tables']['clinic_providers']['Row']
 type SlotRow = Database['public']['Tables']['clinic_slots']['Row']
 type IntakeRow = Database['public']['Tables']['clinic_intakes']['Row']
 type ProfileRow = Database['public']['Tables']['clinic_profiles']['Row']
@@ -29,16 +30,67 @@ function queryData<T>(result: { data: T | null; error: { message: string } | nul
   return result.data
 }
 
+function isWithinClinicHours(serviceName: string, startsAt: string, canBookFriday: boolean) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    weekday: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(startsAt))
+  const weekday = parts.find((part) => part.type === 'weekday')?.value
+  const hour = Number(parts.find((part) => part.type === 'hour')?.value)
+  const minute = Number(parts.find((part) => part.type === 'minute')?.value)
+  if (!weekday || !Number.isInteger(hour) || !Number.isInteger(minute)) return false
+
+  const minuteOfDay = hour * 60 + minute
+  const service = serviceName.trim().toLowerCase()
+  const consultationHours =
+    (minuteOfDay >= 8 * 60 && minuteOfDay < 12 * 60) ||
+    (minuteOfDay >= 13 * 60 && minuteOfDay < 17 * 60)
+
+  if (['Monday', 'Tuesday', 'Wednesday', 'Thursday'].includes(weekday)) {
+    return service === 'oral extraction'
+      ? minuteOfDay >= 8 * 60 + 30 && minuteOfDay < 11 * 60 + 30
+      : service === 'oral consultation' && consultationHours
+  }
+
+  return (
+    weekday === 'Friday' && service === 'oral consultation' && canBookFriday && consultationHours
+  )
+}
+
+function clinicLocalDate(startsAt: string) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(startsAt))
+  const year = parts.find((part) => part.type === 'year')?.value
+  const month = parts.find((part) => part.type === 'month')?.value
+  const day = parts.find((part) => part.type === 'day')?.value
+  if (!year || !month || !day) throw new Error('Unable to determine the local clinic date.')
+  return `${year}-${month}-${day}`
+}
+
 function publicMutationError(error: unknown): string {
   const message = getSupabaseErrorMessage(error)
   const known = [
     'This appointment time is no longer available.',
+    'Oral Extraction is limited to 5 patients per day.',
     'The intake must belong to this patient.',
     'Contact reception to leave an active queue.',
+    'Select a patient currently in consultation.',
     'Appointment not found.',
     'Staff authorization is required.',
     'Choose a service and a future date and time.',
     'A priority change requires a clinical reason.',
+    'This service is not available at the selected date and time.',
+    'Friday appointments are only available to Staff and Faculty.',
+    'Choose an active doctor.',
+    'This doctor already has an appointment at that time.',
+    'A doctor with that name already exists.',
   ]
   return (
     known.find((knownMessage) => message.includes(knownMessage)) ??
@@ -57,7 +109,11 @@ function asIntake(intake: IntakeRow) {
 }
 
 function asService(service: ServiceRow) {
-  return { id: service.id, name: service.name, duration: service.duration }
+  return { id: service.id, name: service.name }
+}
+
+function asProvider(provider: ProviderRow) {
+  return { id: provider.id, name: provider.name }
 }
 
 function asPerson(profile: ProfileRow) {
@@ -82,6 +138,7 @@ export async function GET() {
     const isAdmin = user.role === 'admin'
     const [
       serviceResult,
+      providerResult,
       slotResult,
       appointmentResult,
       intakeResult,
@@ -90,6 +147,7 @@ export async function GET() {
       auditResult,
     ] = await Promise.all([
       supabase.from('clinic_services').select('*').order('name').limit(100),
+      supabase.from('clinic_providers').select('*').order('name').limit(100),
       supabase
         .from('clinic_slots')
         .select('*')
@@ -130,6 +188,7 @@ export async function GET() {
     ])
 
     const services = queryData(serviceResult)
+    const providers = queryData(providerResult)
     const slots = queryData(slotResult)
     const appointments = queryData(appointmentResult)
     const intakes = queryData(intakeResult)
@@ -175,26 +234,63 @@ export async function GET() {
         )
       : []
     const allServices = [...services, ...relatedServices]
+    const serviceRowsById = new Map(allServices.map((service) => [service.id, service]))
     const serviceById = new Map(allServices.map((service) => [service.id, asService(service)]))
+    const providerById = new Map(providers.map((provider) => [provider.id, provider]))
     const slotById = new Map<string, SlotRow>(allSlots.map((slot) => [slot.id, slot]))
     const intakeById = new Map(
       [...intakes, ...relatedIntakes].map((intake) => [intake.id, asIntake(intake)]),
     )
     const profileById = new Map(relatedProfiles.map((profile) => [profile.id, asPerson(profile)]))
 
-    const availableSlots = slots
-      .filter(
-        (slot) =>
-          slot.active &&
-          !slot.booked &&
-          new Date(slot.starts_at) > new Date() &&
-          allServices.some((service) => service.id === slot.service_id && service.active),
+    const availableSlots = slots.flatMap((slot) => {
+      const service = serviceRowsById.get(slot.service_id)
+      const provider = providerById.get(slot.provider_id)
+      if (
+        !slot.active ||
+        slot.booked ||
+        new Date(slot.starts_at) <= new Date() ||
+        !service?.active ||
+        !provider?.active ||
+        !isWithinClinicHours(
+          service.name,
+          slot.starts_at,
+          user.role !== 'patient' || ['Staff', 'Faculty'].includes(user.affiliation),
+        )
       )
-      .map((slot) => ({
-        id: slot.id,
-        startsAt: slot.starts_at,
-        service: serviceById.get(slot.service_id)!,
-      }))
+        return []
+
+      return [
+        {
+          id: slot.id,
+          startsAt: slot.starts_at,
+          service: asService(service),
+          provider: asProvider(provider),
+        },
+      ]
+    })
+
+    const extractionDates = [
+      ...new Set(
+        availableSlots
+          .filter((slot) => slot.service.name.trim().toLowerCase() === 'oral extraction')
+          .map((slot) => clinicLocalDate(slot.startsAt)),
+      ),
+    ]
+    const extractionCounts = extractionDates.length
+      ? queryData(
+          await supabase.rpc('clinic_extraction_daily_booking_counts', {
+            p_dates: extractionDates,
+          }),
+        )
+      : []
+    const extractionCountsByDate = new Map(
+      extractionCounts.map((count) => [count.booking_date, count.booking_count]),
+    )
+    const visibleSlots = availableSlots.filter((slot) => {
+      if (slot.service.name.trim().toLowerCase() !== 'oral extraction') return true
+      return (extractionCountsByDate.get(clinicLocalDate(slot.startsAt)) ?? 0) < 5
+    })
 
     const appointmentViews = appointments.map((appointment) => {
       const slot = slotById.get(appointment.slot_id)
@@ -209,6 +305,11 @@ export async function GET() {
               id: slot.id,
               startsAt: slot.starts_at,
               service: service ?? slot.service_id,
+              provider: slot.provider_id
+                ? providerById.get(slot.provider_id)
+                  ? asProvider(providerById.get(slot.provider_id)!)
+                  : slot.provider_id
+                : 'Clinic doctor',
             }
           : appointment.slot_id,
         intake: intake ?? appointment.intake_id ?? undefined,
@@ -221,11 +322,13 @@ export async function GET() {
     return json({
       user: asPerson(user),
       services: services.filter((service) => service.active).map(asService),
-      slots: availableSlots,
+      providers: providers.filter((provider) => provider.active).map(asProvider),
+      slots: visibleSlots,
       appointments: appointmentViews,
       queue: queue.map((ticket) => ({
         id: ticket.id,
         ticket: ticket.ticket,
+        appointmentId: 'appointment_id' in ticket ? ticket.appointment_id : undefined,
         status: ticket.status,
         arrivedAt: ticket.arrived_at,
       })),
@@ -371,20 +474,59 @@ export async function POST(request: Request) {
       return json({ success: true })
     }
 
+    if (body.action === 'advance_queue') {
+      if (user.role !== 'staff')
+        return json({ error: 'Clinic staff authorization is required.' }, 403)
+      if (
+        body.completedAppointmentId !== undefined &&
+        body.completedAppointmentId !== null &&
+        !isUuid(body.completedAppointmentId)
+      )
+        return json({ error: 'Select a valid queue visit.' }, 400)
+
+      const result = queryData(
+        await supabase.rpc('clinic_advance_queue', {
+          p_completed_appointment_id:
+            typeof body.completedAppointmentId === 'string' ? body.completedAppointmentId : null,
+        }),
+      )[0]
+      if (!result) throw new Error('Queue advance returned no result.')
+      return json({
+        success: true,
+        completedTicket: result.completed_ticket,
+        calledTicket: result.called_ticket,
+      })
+    }
+
+    if (body.action === 'provider') {
+      if (user.role !== 'admin')
+        return json({ error: 'Administrator authorization is required.' }, 403)
+      if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 120)
+        return json({ error: 'Enter a doctor name up to 120 characters.' }, 400)
+
+      const { error } = await supabase.from('clinic_providers').insert({
+        name: body.name.trim(),
+      })
+      if (error?.code === '23505')
+        return json({ error: 'A doctor with that name already exists.' }, 409)
+      if (error) throw error
+      return json({ success: true })
+    }
+
     if (body.action === 'slot') {
       if (user.role !== 'admin')
         return json({ error: 'Administrator authorization is required.' }, 403)
-      if (
-        typeof body.startsAt !== 'string' ||
-        !Number.isFinite(Date.parse(body.startsAt)) ||
-        new Date(body.startsAt) <= new Date() ||
-        !isUuid(body.service)
-      )
-        return json({ error: 'Choose a service and a future date and time.' }, 400)
+      if (typeof body.startsAt !== 'string' || !Number.isFinite(Date.parse(body.startsAt)))
+        return json({ error: 'Enter a valid appointment date and time.' }, 400)
+      if (new Date(body.startsAt) <= new Date())
+        return json({ error: 'Choose a future date and time.' }, 400)
+      if (!isUuid(body.service)) return json({ error: 'Choose an active clinic service.' }, 400)
+      if (!isUuid(body.provider)) return json({ error: 'Choose an active doctor.' }, 400)
 
       const { error } = await supabase.rpc('clinic_create_slot', {
         p_service_id: body.service,
         p_starts_at: new Date(body.startsAt).toISOString(),
+        p_provider_id: body.provider,
       })
       if (error) throw error
       return json({ success: true })

@@ -51,6 +51,25 @@ function createClinicReply(message: string): string {
   return 'I can help with clinic hours, services, location, contact details, appointment requests, cancellations, and basic oral hygiene information. For questions not covered here, contact the clinic at 09159740688 or hamtic.health@antiquespride.edu.ph.'
 }
 
+function getAppointmentRequestIntent(message: string) {
+  const wantsAppointment =
+    /\b(?:book(?:ing)?|reserve)\b/i.test(message) ||
+    /\b(?:make|request|get|need|want|like)\s+(?:an?\s+)?appointment\b/i.test(message) ||
+    /\bschedule\b.{0,32}\b(?:appointment|visit|consultation|extraction)\b/i.test(message)
+  if (!wantsAppointment) return null
+
+  const mentionsExtraction = /\b(?:oral\s+)?extraction\b/i.test(message)
+  const mentionsConsultation = /\b(?:oral\s+)?consultation\b/i.test(message)
+  const service =
+    mentionsExtraction === mentionsConsultation
+      ? null
+      : mentionsExtraction
+        ? 'extraction'
+        : 'consultation'
+
+  return { service }
+}
+
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return json({ error: 'Request not allowed.' }, 403)
 
@@ -140,7 +159,10 @@ export async function POST(request: Request) {
     await ensureConversation()
     await saveMessage('user', lastMessage.content)
 
-    const reply = createClinicReply(lastMessage.content)
+    const bookingRequest = getAppointmentRequestIntent(lastMessage.content)
+    const reply = bookingRequest
+      ? 'I can help you request an appointment. Choose a service and an available time below, then submit your request. Clinic staff must confirm it before it is booked.'
+      : createClinicReply(lastMessage.content)
 
     const { error: saveAssistantMessageError } = await supabase
       .from('clinic_assistant_messages')
@@ -152,7 +174,13 @@ export async function POST(request: Request) {
       })
     if (saveAssistantMessageError) throw saveAssistantMessageError
 
-    return json({ reply, urgent: false })
+    return json({
+      reply,
+      urgent: false,
+      ...(bookingRequest
+        ? { action: 'start_booking', bookingService: bookingRequest.service }
+        : {}),
+    })
   } catch (error) {
     const message = getSupabaseErrorMessage(error)
     console.error('Dental assistant request failed:', message || 'Unknown error')

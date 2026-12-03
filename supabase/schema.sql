@@ -37,11 +37,28 @@ create table if not exists public.clinic_services (
   created_at timestamptz not null default now()
 );
 
+insert into public.clinic_services (name)
+select service.name
+from (values ('Oral Extraction'), ('Oral Consultation')) as service(name)
+where not exists (
+  select 1
+  from public.clinic_services existing
+  where lower(existing.name) = lower(service.name)
+);
+
 create table if not exists public.clinic_providers (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   active boolean not null default true,
   created_at timestamptz not null default now()
+);
+
+insert into public.clinic_providers (name)
+select 'Dr. Dino Roel T. Operiano, Dentist I'
+where not exists (
+  select 1
+  from public.clinic_providers
+  where lower(trim(name)) = lower(trim('Dr. Dino Roel T. Operiano, Dentist I'))
 );
 
 create table if not exists public.clinic_slots (
@@ -53,6 +70,24 @@ create table if not exists public.clinic_slots (
   active boolean not null default true,
   created_at timestamptz not null default now()
 );
+
+update public.clinic_slots
+set provider_id = (
+  select id
+  from public.clinic_providers
+  where lower(trim(name)) = lower(trim('Dr. Dino Roel T. Operiano, Dentist I'))
+)
+where provider_id is null;
+
+alter table public.clinic_slots
+  alter column provider_id set not null;
+
+create unique index if not exists clinic_providers_name_unique
+  on public.clinic_providers (lower(trim(name)));
+
+create unique index if not exists clinic_active_slots_provider_time_unique
+  on public.clinic_slots (provider_id, starts_at)
+  where active;
 
 create table if not exists public.clinic_intakes (
   id uuid primary key default gen_random_uuid(),
@@ -117,12 +152,18 @@ create table if not exists public.clinic_visit_records (
 create table if not exists public.clinic_assistant_conversations (
   id uuid primary key default gen_random_uuid(),
   patient_id uuid not null references public.clinic_profiles (id) on delete cascade,
-  consent_version text not null check (consent_version = 'assistant-monitor-90d-v1'),
+  consent_version text not null,
   consented_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   last_message_at timestamptz not null default now(),
   expires_at timestamptz not null default (now() + interval '90 days')
 );
+
+alter table public.clinic_assistant_conversations
+  drop constraint if exists clinic_assistant_conversations_consent_version_check;
+alter table public.clinic_assistant_conversations
+  add constraint clinic_assistant_conversations_consent_version_check
+  check (consent_version in ('assistant-monitor-90d-v1', 'assistant-ollama-v1'));
 
 create table if not exists public.clinic_assistant_messages (
   id uuid primary key default gen_random_uuid(),
@@ -257,8 +298,67 @@ $$;
 
 drop trigger if exists clinic_auth_user_profile on auth.users;
 create trigger clinic_auth_user_profile
-after insert or update of email on auth.users
+after insert or update of email, last_sign_in_at on auth.users
 for each row execute function public.clinic_sync_auth_profile();
+
+create or replace function public.clinic_slot_is_allowed(
+  p_service_id uuid,
+  p_starts_at timestamptz
+)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  service_name text;
+  local_start timestamp without time zone;
+  local_day integer;
+  local_time time without time zone;
+begin
+  if p_service_id is null or p_starts_at is null then
+    return false;
+  end if;
+
+  select lower(trim(s.name))
+  into service_name
+  from public.clinic_services s
+  where s.id = p_service_id and s.active;
+
+  if not found then
+    return false;
+  end if;
+
+  local_start := p_starts_at at time zone 'Asia/Manila';
+  local_day := extract(isodow from local_start)::integer;
+  local_time := local_start::time;
+
+  if local_day between 1 and 4 then
+    return (
+      service_name = 'oral extraction'
+      and local_time >= time '08:30'
+      and local_time < time '11:30'
+    ) or (
+      service_name = 'oral consultation'
+      and (
+        (local_time >= time '08:00' and local_time < time '12:00')
+        or (local_time >= time '13:00' and local_time < time '17:00')
+      )
+    );
+  end if;
+
+  if local_day = 5 then
+    return service_name = 'oral consultation'
+      and (
+        (local_time >= time '08:00' and local_time < time '12:00')
+        or (local_time >= time '13:00' and local_time < time '17:00')
+      );
+  end if;
+
+  return false;
+end;
+$$;
 
 create or replace function public.clinic_submit_intake(
   p_concern text,
@@ -295,6 +395,41 @@ begin
 end;
 $$;
 
+create or replace function public.clinic_extraction_daily_booking_counts(p_dates date[])
+returns table(booking_date date, booking_count integer)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if not public.clinic_is_patient() and not public.clinic_is_staff() then
+    raise exception 'Clinic authorization is required.';
+  end if;
+  if p_dates is null or cardinality(p_dates) > 100 then
+    raise exception 'Request no more than 100 clinic dates.';
+  end if;
+
+  return query
+  select requested.booking_date, count(a.id)::integer
+  from (
+    select distinct requested_date
+    from unnest(p_dates) as dates(requested_date)
+    where requested_date is not null
+  ) requested(booking_date)
+  left join public.clinic_slots s
+    on (s.starts_at at time zone 'Asia/Manila')::date = requested.booking_date
+  left join public.clinic_services service
+    on service.id = s.service_id
+    and lower(trim(service.name)) = 'oral extraction'
+  left join public.clinic_appointments a
+    on a.slot_id = s.id
+    and a.status <> 'Cancelled'
+    and service.id is not null
+  group by requested.booking_date;
+end;
+$$;
+
 create or replace function public.clinic_book_appointment(
   p_slot_id uuid,
   p_intake_id uuid default null
@@ -307,6 +442,10 @@ as $$
 declare
   selected_slot public.clinic_slots%rowtype;
   new_appointment_id uuid;
+  is_friday boolean;
+  selected_service_name text;
+  extraction_date date;
+  daily_extraction_bookings integer;
 begin
   if not public.clinic_is_patient() then
     raise exception 'Patient authorization is required.';
@@ -323,6 +462,38 @@ begin
       where s.id = selected_slot.service_id and s.active
     ) then
     raise exception 'This appointment time is no longer available.';
+  end if;
+  if not public.clinic_slot_is_allowed(selected_slot.service_id, selected_slot.starts_at) then
+    raise exception 'This service is not available at the selected date and time.';
+  end if;
+  select lower(trim(s.name))
+  into selected_service_name
+  from public.clinic_services s
+  where s.id = selected_slot.service_id;
+
+  if selected_service_name = 'oral extraction' then
+    extraction_date := (selected_slot.starts_at at time zone 'Asia/Manila')::date;
+    perform pg_advisory_xact_lock(
+      hashtextextended('clinic_extraction_daily_limit:' || extraction_date::text, 0)
+    );
+    select counts.booking_count
+    into daily_extraction_bookings
+    from public.clinic_extraction_daily_booking_counts(array[extraction_date]) counts;
+    if daily_extraction_bookings >= 5 then
+      raise exception 'Oral Extraction is limited to 5 patients per day.';
+    end if;
+  end if;
+
+  is_friday := extract(
+    isodow from selected_slot.starts_at at time zone 'Asia/Manila'
+  ) = 5;
+  if is_friday and not exists (
+    select 1
+    from public.clinic_profiles p
+    where p.id = auth.uid()
+      and p.affiliation in ('Staff', 'Faculty')
+  ) then
+    raise exception 'Friday appointments are only available to Staff and Faculty.';
   end if;
   if p_intake_id is not null and not exists (
     select 1 from public.clinic_intakes i
@@ -418,9 +589,84 @@ begin
 end;
 $$;
 
+create or replace function public.clinic_advance_queue(
+  p_completed_appointment_id uuid default null
+)
+returns table (completed_ticket text, called_ticket text)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  completed_ticket_value text;
+  called_ticket_value text;
+  next_appointment_id uuid;
+begin
+  if not public.clinic_is_staff() then
+    raise exception 'Staff authorization is required.';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtext('clinic_queue_advance'));
+
+  if p_completed_appointment_id is not null then
+    select a.ticket into completed_ticket_value
+    from public.clinic_appointments a
+    where a.id = p_completed_appointment_id
+      and a.status = 'In consultation'
+      and a.arrived_at is not null
+    for update;
+
+    if not found then
+      raise exception 'Select a patient currently in consultation.';
+    end if;
+
+    update public.clinic_appointments
+    set status = 'Completed',
+        reason = 'Visit completed by clinic staff from queue.'
+    where id = p_completed_appointment_id;
+  end if;
+
+  select a.ticket into called_ticket_value
+  from public.clinic_appointments a
+  where a.status = 'Called' and a.arrived_at is not null
+  order by a.arrived_at, a.ticket
+  limit 1
+  for update;
+
+  if not found then
+    select a.id, a.ticket
+      into next_appointment_id, called_ticket_value
+    from public.clinic_appointments a
+    where a.status = 'Waiting' and a.arrived_at is not null
+    order by
+      case a.priority
+        when 'Urgent' then 0
+        when 'Priority' then 1
+        else 2
+      end,
+      a.arrived_at,
+      a.ticket
+    limit 1
+    for update skip locked;
+
+    if found then
+      update public.clinic_appointments
+      set status = 'Called',
+          reason = 'Patient called by clinic staff from queue.'
+      where id = next_appointment_id;
+    end if;
+  end if;
+
+  return query select completed_ticket_value, called_ticket_value;
+end;
+$$;
+
+drop function if exists public.clinic_create_slot(uuid, timestamptz);
+
 create or replace function public.clinic_create_slot(
   p_service_id uuid,
-  p_starts_at timestamptz
+  p_starts_at timestamptz,
+  p_provider_id uuid
 )
 returns uuid
 language plpgsql
@@ -437,11 +683,23 @@ begin
     or not exists (select 1 from public.clinic_services where id = p_service_id and active) then
     raise exception 'Choose a service and a future date and time.';
   end if;
+  if not public.clinic_slot_is_allowed(p_service_id, p_starts_at) then
+    raise exception 'This service is not available at the selected date and time.';
+  end if;
+  if not exists (
+    select 1 from public.clinic_providers
+    where id = p_provider_id and active
+  ) then
+    raise exception 'Choose an active doctor.';
+  end if;
 
-  insert into public.clinic_slots (service_id, starts_at, active)
-  values (p_service_id, p_starts_at, true)
+  insert into public.clinic_slots (service_id, provider_id, starts_at, active)
+  values (p_service_id, p_provider_id, p_starts_at, true)
   returning id into new_slot_id;
   return new_slot_id;
+exception
+  when unique_violation then
+    raise exception 'This doctor already has an appointment at that time.';
 end;
 $$;
 
@@ -643,7 +901,7 @@ for insert to authenticated
 with check (
   patient_id = auth.uid()
   and public.clinic_is_patient()
-  and consent_version = 'assistant-monitor-90d-v1'
+  and consent_version in ('assistant-monitor-90d-v1', 'assistant-ollama-v1')
 );
 
 drop policy if exists clinic_assistant_messages_select on public.clinic_assistant_messages;
@@ -693,18 +951,23 @@ revoke all on function public.clinic_is_admin() from public, anon;
 revoke all on function public.clinic_is_patient() from public, anon;
 revoke all on function public.clinic_submit_intake(text, integer, text) from public, anon;
 revoke all on function public.clinic_book_appointment(uuid, uuid) from public, anon;
+revoke all on function public.clinic_extraction_daily_booking_counts(date[]) from public, anon;
 revoke all on function public.clinic_cancel_appointment(uuid) from public, anon;
 revoke all on function public.clinic_review_appointment(uuid, text, text, text) from public, anon;
-revoke all on function public.clinic_create_slot(uuid, timestamptz) from public, anon;
+revoke all on function public.clinic_advance_queue(uuid) from public, anon;
+revoke all on function public.clinic_slot_is_allowed(uuid, timestamptz) from public, anon, authenticated;
+revoke all on function public.clinic_create_slot(uuid, timestamptz, uuid) from public, anon;
 revoke all on function public.clinic_staff_queue() from public, anon;
 grant execute on function public.clinic_is_staff() to authenticated;
 grant execute on function public.clinic_is_admin() to authenticated;
 grant execute on function public.clinic_is_patient() to authenticated;
 grant execute on function public.clinic_submit_intake(text, integer, text) to authenticated;
 grant execute on function public.clinic_book_appointment(uuid, uuid) to authenticated;
+grant execute on function public.clinic_extraction_daily_booking_counts(date[]) to authenticated;
 grant execute on function public.clinic_cancel_appointment(uuid) to authenticated;
 grant execute on function public.clinic_review_appointment(uuid, text, text, text) to authenticated;
-grant execute on function public.clinic_create_slot(uuid, timestamptz) to authenticated;
+grant execute on function public.clinic_advance_queue(uuid) to authenticated;
+grant execute on function public.clinic_create_slot(uuid, timestamptz, uuid) to authenticated;
 grant execute on function public.clinic_staff_queue() to authenticated;
 
 do $$

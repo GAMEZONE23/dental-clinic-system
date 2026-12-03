@@ -629,6 +629,9 @@
 .auth-info-modal > .primary {
   margin-top: 24px;
 }
+.auth-info-modal > .secondary {
+  margin-top: 12px;
+}
 .auth-admin .auth-story {
   background: #203f37;
 }

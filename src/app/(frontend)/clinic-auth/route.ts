@@ -5,6 +5,7 @@ import {
   isClinicSchemaMissing,
 } from '@/lib/supabase/server'
 import { isSameOriginRequest } from '@/lib/request-security'
+import { getAuthCallbackUrl } from '@/lib/site-url'
 import { createClient } from '@supabase/supabase-js'
 
 const json = (data: unknown, status = 200) =>
@@ -13,6 +14,81 @@ const json = (data: unknown, status = 200) =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
 
+function createSupabaseAdminClient() {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY
+  if (!supabaseUrl || !serviceRoleKey) return null
+  return createClient(supabaseUrl, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  })
+}
+
+async function getAccountDirectory(
+  admin: NonNullable<ReturnType<typeof createSupabaseAdminClient>>,
+) {
+  const authUsers = []
+  for (let page = 1; ; page += 1) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 1000 })
+    if (error) throw error
+    authUsers.push(...data.users)
+    if (data.users.length < 1000) break
+  }
+
+  const profiles = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await admin
+      .from('clinic_profiles')
+      .select('id,email,name,affiliation,identifier,phone,role,created_at')
+      .order('created_at', { ascending: false })
+      .range(from, from + 999)
+    if (error) throw error
+    profiles.push(...data)
+    if (data.length < 1000) break
+  }
+
+  const profilesById = new Map(profiles.map((profile) => [profile.id, profile]))
+  const accounts = authUsers.map((authUser) => {
+    const profile = profilesById.get(authUser.id)
+    if (!profile) throw new Error('An authentication account is missing its clinic profile.')
+    return {
+      id: profile.id,
+      email: profile.email,
+      name: profile.name,
+      affiliation: profile.affiliation,
+      identifier: profile.identifier,
+      phone: profile.phone,
+      role: profile.role,
+      createdAt: profile.created_at,
+      emailConfirmed: Boolean(authUser.email_confirmed_at),
+      removed: Boolean(authUser.deleted_at),
+    }
+  })
+
+  return { accounts, authUsers }
+}
+
+export async function GET() {
+  try {
+    const supabase = await createSupabaseServerClient()
+    const actor = await getClinicProfile(supabase)
+    if (!actor || actor.role !== 'admin')
+      return json({ error: 'Administrator authorization is required.' }, 403)
+
+    const admin = createSupabaseAdminClient()
+    if (!admin)
+      return json(
+        { error: 'Account management is not configured on the hosting environment.' },
+        503,
+      )
+
+    const { accounts } = await getAccountDirectory(admin)
+    return json({ accounts })
+  } catch (error) {
+    console.error('Clinic account list failed:', getSupabaseErrorMessage(error) || 'Unknown error')
+    return json({ error: 'Unable to load accounts. Please retry.' }, 500)
+  }
+}
+
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) return json({ error: 'Request not allowed.' }, 403)
 
@@ -20,6 +96,156 @@ export async function POST(request: Request) {
     const body: unknown = await request.json()
     if (!isRecord(body)) return json({ error: 'Invalid request.' }, 400)
     const supabase = await createSupabaseServerClient()
+
+    if (
+      body.action === 'update_account' ||
+      body.action === 'remove_account' ||
+      body.action === 'send_password_reset'
+    ) {
+      const actor = await getClinicProfile(supabase)
+      if (!actor || actor.role !== 'admin')
+        return json({ error: 'Administrator authorization is required.' }, 403)
+
+      const admin = createSupabaseAdminClient()
+      if (!admin)
+        return json(
+          { error: 'Account management is not configured on the hosting environment.' },
+          503,
+        )
+
+      try {
+        const accountId =
+          typeof body.accountId === 'string' &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+            body.accountId,
+          )
+            ? body.accountId
+            : ''
+        if (!accountId) return json({ error: 'Choose a valid account.' }, 400)
+
+        const { accounts, authUsers } = await getAccountDirectory(admin)
+        const account = accounts.find((item) => item.id === accountId)
+        const authUser = authUsers.find((item) => item.id === accountId)
+        if (!account || !authUser || account.removed)
+          return json({ error: 'This account is no longer available.' }, 404)
+
+        if (body.action === 'send_password_reset') {
+          if (!account.emailConfirmed)
+            return json(
+              { error: 'This account must confirm its email before resetting its password.' },
+              400,
+            )
+          const { error } = await admin.auth.resetPasswordForEmail(account.email, {
+            redirectTo: getAuthCallbackUrl(),
+          })
+          if (error) throw error
+          return json({ success: true })
+        }
+
+        if (body.action === 'remove_account') {
+          if (accountId === actor.id)
+            return json({ error: 'You cannot remove your own administrator account.' }, 400)
+          const activeAdminCount = accounts.filter(
+            (item) => item.role === 'admin' && !item.removed,
+          ).length
+          if (account.role === 'admin' && activeAdminCount <= 1)
+            return json(
+              { error: 'Promote another administrator before removing this account.' },
+              409,
+            )
+          const { error } = await admin.auth.admin.deleteUser(accountId, true)
+          if (error) throw error
+          return json({ success: true })
+        }
+
+        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        const affiliation = typeof body.affiliation === 'string' ? body.affiliation : ''
+        const identifier = typeof body.identifier === 'string' ? body.identifier.trim() : ''
+        const phone = typeof body.phone === 'string' ? body.phone.trim() : ''
+        const role = typeof body.role === 'string' ? body.role : ''
+        if (
+          !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+          email.length > 254 ||
+          !name ||
+          name.length > 120 ||
+          !['Student', 'Faculty', 'Staff', 'Clinic Staff'].includes(affiliation) ||
+          !identifier ||
+          identifier.length > 80 ||
+          phone.length > 30 ||
+          !['patient', 'staff', 'admin'].includes(role)
+        )
+          return json({ error: 'Enter valid account details and choose a valid role.' }, 400)
+
+        if (
+          accounts.some(
+            (item) => item.id !== accountId && !item.removed && item.email.toLowerCase() === email,
+          )
+        )
+          return json({ error: 'An account already exists for this email.' }, 409)
+
+        if (accountId === actor.id && role !== 'admin')
+          return json({ error: 'You cannot change your own administrator role.' }, 400)
+        const activeAdminCount = accounts.filter(
+          (item) => item.role === 'admin' && !item.removed,
+        ).length
+        if (account.role === 'admin' && role !== 'admin' && activeAdminCount <= 1)
+          return json({ error: 'Promote another administrator before changing this role.' }, 409)
+
+        const { error: profileError } = await admin
+          .from('clinic_profiles')
+          .update({ email, name, affiliation, identifier, phone, role })
+          .eq('id', accountId)
+        if (profileError) throw profileError
+
+        const { error: authError } = await admin.auth.admin.updateUserById(accountId, {
+          email,
+          email_confirm: true,
+          user_metadata: {
+            ...authUser.user_metadata,
+            name,
+            affiliation,
+            identifier,
+          },
+          app_metadata: {
+            ...authUser.app_metadata,
+            clinic_role: role,
+          },
+        })
+        if (authError) {
+          const { error: rollbackError } = await admin
+            .from('clinic_profiles')
+            .update({
+              email: account.email,
+              name: account.name,
+              affiliation: account.affiliation,
+              identifier: account.identifier,
+              phone: account.phone,
+              role: account.role,
+            })
+            .eq('id', accountId)
+          if (rollbackError) {
+            console.error(
+              'Clinic account rollback failed:',
+              getSupabaseErrorMessage(rollbackError) || 'Unknown error',
+            )
+            return json(
+              { error: 'The account update needs administrator attention. Contact support.' },
+              500,
+            )
+          }
+          throw authError
+        }
+
+        return json({ success: true })
+      } catch (error) {
+        console.error(
+          'Clinic account action failed:',
+          getSupabaseErrorMessage(error) || 'Unknown error',
+        )
+        return json({ error: 'Unable to complete this account action. Please retry.' }, 500)
+      }
+    }
 
     if (body.action === 'logout') {
       const { error } = await supabase.auth.signOut()
@@ -91,9 +317,45 @@ export async function POST(request: Request) {
       return json({ success: true, confirmationRequired: false })
     }
 
+    if (body.action === 'update_password') {
+      const password = typeof body.password === 'string' ? body.password : ''
+      if (password.length < 8 || password.length > 128)
+        return json({ error: 'Choose a password between 8 and 128 characters.' }, 400)
+      const profile = await getClinicProfile(supabase)
+      if (!profile) return json({ error: 'Your password reset session has expired.' }, 401)
+      const { error } = await supabase.auth.updateUser({ password })
+      if (error) throw error
+      return json({ success: true })
+    }
+
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+      return json({ error: 'Enter a valid email address.' }, 400)
+
+    if (body.action === 'resend_confirmation') {
+      const { error } = await supabase.auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo: getAuthCallbackUrl() },
+      })
+      if (error) {
+        console.error(
+          'Confirmation email resend failed:',
+          getSupabaseErrorMessage(error) || 'Unknown error',
+        )
+        return json(
+          {
+            error:
+              'Unable to resend the confirmation email. If you already confirmed this address, sign in instead.',
+          },
+          400,
+        )
+      }
+      return json({ success: true })
+    }
+
     const password = typeof body.password === 'string' ? body.password : ''
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length > 128 || !password)
+    if (password.length > 128 || !password)
       return json({ error: 'Enter a valid email address and password.' }, 400)
 
     if (body.action === 'signup') {
@@ -126,6 +388,7 @@ export async function POST(request: Request) {
             identifier: body.identifier.trim(),
             consent: true,
           },
+          emailRedirectTo: getAuthCallbackUrl(),
         },
       })
       if (error) throw error

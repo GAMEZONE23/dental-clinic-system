@@ -47,7 +47,7 @@ export type Database = {
         {
           id: string
           service_id: string
-          provider_id: string | null
+          provider_id: string
           starts_at: string
           booked: boolean
           active: boolean
@@ -56,7 +56,7 @@ export type Database = {
         {
           id?: string
           service_id: string
-          provider_id?: string | null
+          provider_id: string
           starts_at: string
           booked?: boolean
           active?: boolean
@@ -219,12 +219,27 @@ export type Database = {
         Args: { p_slot_id: string; p_intake_id?: string | null }
         Returns: string
       }
+      clinic_extraction_daily_booking_counts: {
+        Args: { p_dates: string[] }
+        Returns: { booking_date: string; booking_count: number }[]
+      }
       clinic_cancel_appointment: { Args: { p_appointment_id: string }; Returns: undefined }
       clinic_review_appointment: {
         Args: { p_appointment_id: string; p_status: string; p_priority: string; p_reason: string }
         Returns: undefined
       }
-      clinic_create_slot: { Args: { p_service_id: string; p_starts_at: string }; Returns: string }
+      clinic_advance_queue: {
+        Args: { p_completed_appointment_id?: string | null }
+        Returns: { completed_ticket: string | null; called_ticket: string | null }[]
+      }
+      clinic_slot_is_allowed: {
+        Args: { p_service_id: string; p_starts_at: string }
+        Returns: boolean
+      }
+      clinic_create_slot: {
+        Args: { p_service_id: string; p_starts_at: string; p_provider_id: string }
+        Returns: string
+      }
       clinic_staff_queue: {
         Args: Record<PropertyKey, never>
         Returns: {

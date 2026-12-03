@@ -1,6 +1,6 @@
 'use client'
 import Image from 'next/image'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import './auth.css'
 import {
   ArrowLeft,
@@ -44,9 +44,19 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
   const [identifier, setIdentifier] = useState('')
   const [error, setError] = useState('')
   const [confirmationEmail, setConfirmationEmail] = useState('')
+  const [resendMessage, setResendMessage] = useState('')
+  const [resending, setResending] = useState(false)
   const [forgot, setForgot] = useState(false)
   const [policy, setPolicy] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (url.searchParams.get('email_confirmation') !== 'failed') return
+    setError(
+      'We could not confirm this email. Request a new confirmation email or sign in if it is already confirmed.',
+    )
+    window.history.replaceState({}, '', `${url.pathname}${url.hash}`)
+  }, [])
   const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     if (signup && (!name.trim() || !identifier.trim())) {
@@ -83,6 +93,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
       setConfirm('')
       if (result.confirmationRequired) {
         setConfirmationEmail(email)
+        setResendMessage('')
         return
       }
       onEnter(admin ? 'admin' : staff ? 'staff' : 'patient')
@@ -90,6 +101,31 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
       setError('Connection lost. Please try again.')
     } finally {
       setBusy(false)
+    }
+  }
+  const resendConfirmation = async () => {
+    setResendMessage('')
+    setResending(true)
+    try {
+      const response = await fetch('/clinic-auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'resend_confirmation', email: confirmationEmail }),
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        setResendMessage(
+          result.error || 'Unable to resend the confirmation email. Try again later.',
+        )
+        return
+      }
+      setResendMessage(
+        'If this address has an unconfirmed account, a new confirmation email has been sent. Check your inbox and spam or junk folder.',
+      )
+    } catch {
+      setResendMessage('Connection lost. Please try again.')
+    } finally {
+      setResending(false)
     }
   }
   const strength = [
@@ -102,6 +138,7 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
     setForgot(false)
     setPolicy(null)
     setConfirmationEmail('')
+    setResendMessage('')
     if (returnToSignIn) onNavigate('signin')
   }
   return (
@@ -535,13 +572,30 @@ export default function AuthPage({ view, onNavigate, onEnter, onExplore }: Props
               {confirmationEmail
                 ? `If an account was created, check ${confirmationEmail} and its spam or junk folder for the confirmation link. You must confirm your email before you can sign in.`
                 : forgot
-                  ? 'Online password recovery is not currently available. Contact clinic reception through university-verified channels for account assistance. Never share your password.'
+                  ? 'Contact your clinic administrator to request a secure password-reset email. The link will let you choose a new password. Never share your password.'
                   : policy === 'Privacy notice'
                     ? 'Your account, appointment requests, and symptom intake are stored by the clinic system. Authorized personnel can review information needed for care. Other patients cannot read your private records. Contact clinic reception for access or correction requests.'
                     : policy === 'Terms of use'
                       ? 'Appointment requests require clinic confirmation. The intake assistant collects information and is not a diagnostic or emergency service. Clinical priority and treatment decisions require professional review. For urgent medical concerns, seek immediate care.'
                       : 'For help with real campus services, contact UA-HC clinic reception through university-verified channels. Online intake is not monitored for emergencies. If you need emergency medical attention, do not wait for this app.'}
             </p>
+            {confirmationEmail && (
+              <>
+                <button
+                  className="secondary full"
+                  onClick={() => void resendConfirmation()}
+                  disabled={resending}
+                >
+                  {resending ? 'Sending confirmation email…' : 'Resend confirmation email'}
+                  <Mail size={16} />
+                </button>
+                {resendMessage && (
+                  <p className="auth-notice" role="status">
+                    {resendMessage}
+                  </p>
+                )}
+              </>
+            )}
             <button className="primary full" onClick={closeDialog}>
               {confirmationEmail ? 'Continue to sign in' : 'Got it'}
               <Check size={16} />
