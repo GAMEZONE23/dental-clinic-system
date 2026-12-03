@@ -532,6 +532,28 @@ export async function POST(request: Request) {
       return json({ success: true })
     }
 
+    if (body.action === 'remove_slot') {
+      if (user.role !== 'admin')
+        return json({ error: 'Administrator authorization is required.' }, 403)
+      if (!isUuid(body.id)) return json({ error: 'Select a valid availability time.' }, 400)
+
+      const { data, error } = await supabase
+        .from('clinic_slots')
+        .update({ active: false })
+        .eq('id', body.id)
+        .eq('active', true)
+        .eq('booked', false)
+        .select('id')
+        .maybeSingle()
+      if (error) throw error
+      if (!data)
+        return json(
+          { error: 'This time is already booked or has been removed. Refresh and try again.' },
+          409,
+        )
+      return json({ success: true })
+    }
+
     return json({ error: 'Invalid action.' }, 400)
   } catch (error) {
     console.error('Clinic API mutation failed:', getSupabaseErrorMessage(error) || 'Unknown error')

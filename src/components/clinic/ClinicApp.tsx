@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   Sparkles,
   Stethoscope,
+  Trash2,
   UserRound,
   Users,
   X,
@@ -2419,17 +2420,43 @@ export default function ClinicApp() {
                   </section>
                   <section className="panel">
                     <SectionTitle title="Upcoming availability" />
-                    {data.slots.map((s) => (
-                      <div className="border-b border-[#e6ecdf] py-4 text-xs" key={s.id}>
-                        <strong>
-                          {typeof s.service === 'object' ? s.service.name : 'Dental visit'}
-                        </strong>
-                        <p className="mt-2 text-[#91a17f]">
-                          {typeof s.provider === 'object' ? s.provider.name : 'Clinic doctor'} ·{' '}
-                          {fmt(s.startsAt, true)}
-                        </p>
-                      </div>
-                    ))}
+                    {data.slots.map((s) => {
+                      const serviceName =
+                        typeof s.service === 'object' ? s.service.name : 'Dental visit'
+                      return (
+                        <div
+                          className="flex items-center justify-between gap-3 border-b border-[#e6ecdf] py-4 text-xs"
+                          key={s.id}
+                        >
+                          <div>
+                            <strong>{serviceName}</strong>
+                            <p className="mt-2 text-[#91a17f]">
+                              {typeof s.provider === 'object' ? s.provider.name : 'Clinic doctor'} ·{' '}
+                              {fmt(s.startsAt, true)}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            className="secondary small"
+                            disabled={busy}
+                            aria-label={`Remove ${serviceName} availability`}
+                            onClick={async () => {
+                              if (
+                                !window.confirm(
+                                  'Remove this published time? Patients will no longer be able to request it.',
+                                )
+                              )
+                                return
+                              const result = await mutate({ action: 'remove_slot', id: s.id })
+                              if (result) notify('Published availability removed.')
+                            }}
+                          >
+                            <Trash2 size={14} />
+                            Remove
+                          </button>
+                        </div>
+                      )
+                    })}
                     {!data.slots.length && (
                       <p className="subtle small-text">No published times yet.</p>
                     )}
