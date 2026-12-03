@@ -403,7 +403,9 @@ security definer
 set search_path = public, pg_temp
 as $$
 begin
-  if not public.clinic_is_patient() and not public.clinic_is_staff() then
+  if not public.clinic_is_patient()
+    and not public.clinic_is_staff()
+    and not public.clinic_is_admin() then
     raise exception 'Clinic authorization is required.';
   end if;
   if p_dates is null or cardinality(p_dates) > 100 then
