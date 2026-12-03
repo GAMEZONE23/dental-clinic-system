@@ -11,6 +11,8 @@ const realtimeTables = [
   'clinic_visit_records',
 ] as const
 
+const MAX_CONNECTION_DURATION_MS = 240_000
+
 const json = (data: unknown, status: number) =>
   Response.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } })
 
@@ -26,11 +28,13 @@ export async function GET(request: Request) {
       start(controller) {
         let closed = false
         let heartbeat: ReturnType<typeof setInterval> | undefined
+        let reconnectTimeout: ReturnType<typeof setTimeout> | undefined
         const channel = supabase.channel(`clinic-events:${profile.id}`)
         const stop = () => {
           if (closed) return
           closed = true
           if (heartbeat) clearInterval(heartbeat)
+          if (reconnectTimeout) clearTimeout(reconnectTimeout)
           request.signal.removeEventListener('abort', stop)
           void supabase.removeChannel(channel)
         }
@@ -40,6 +44,7 @@ export async function GET(request: Request) {
           if (!closed) controller.enqueue(encoder.encode(`event: ${event}\ndata: {}\n\n`))
         }
 
+        controller.enqueue(encoder.encode('retry: 3000\n\n'))
         for (const table of realtimeTables) {
           channel.on('postgres_changes', { event: '*', schema: 'public', table }, () =>
             notify('clinic-update'),
@@ -66,6 +71,11 @@ export async function GET(request: Request) {
         heartbeat = setInterval(() => {
           if (!closed) controller.enqueue(encoder.encode(': keep-alive\n\n'))
         }, 25000)
+        reconnectTimeout = setTimeout(() => {
+          if (closed) return
+          stop()
+          controller.close()
+        }, MAX_CONNECTION_DURATION_MS)
         request.signal.addEventListener('abort', stop, { once: true })
         if (request.signal.aborted) stop()
       },
